@@ -1,24 +1,3 @@
-"""
-Klondike Solitaire game logic (no graphics here).
-
-Stage 3: game setup - creating the piles and dealing the cards.
-Stage 4: moves and rules - moving cards, drawing, recycling, flipping, win.
-Stage 5: undo and redo.
-
-Data structures used in this file:
-    Array/List  - the shuffled deck (from card.py), read by position while dealing
-    Stack       - 7 tableau columns, 4 foundations, the waste pile,
-                  and the undo and redo history (14 Stacks in total)
-    Queue       - the stock (draw pile)
-    LinkedList  - inside every Stack/Queue; pop_many/push_many move a run
-                  of tableau cards by relinking nodes
-    HashMap     - two dictionaries: 'piles' and 'card_locations' (see new_game)
-
-Rule for every move: CHECK FIRST, CHANGE SECOND. All checks only read the
-piles; nothing is modified unless every check has passed, so an illegal
-move leaves the whole game exactly as it was.
-"""
-
 from card import ACE, KING, create_deck, shuffle_deck
 from data_structures import Queue, Stack
 
@@ -27,73 +6,47 @@ FOUNDATION_COUNT = 4
 
 
 class KlondikeGame:
-    """Holds the whole game state and all the rules."""
+    # manages the entire game state: the piles, the cards, and the undo/redo history.
 
     def __init__(self, rng=None):
-        # How many cards one click on the stock draws: 1 (Draw 1) or 3 (Draw 3).
-        self.draw_count = 1
+        self.draw_count = 1 # how many cards to draw from the stock at once. The game uses 1 or 3
 
-        # All of these are (re)created by new_game().
-        self.piles = {}
-        self.card_locations = {}
-        self.undo_stack = Stack()
-        self.redo_stack = Stack()
+        self.piles = {} # dictionary that stores all the game piles (tableau, foundation, stock, waste)
+        self.card_locations = {} # track where every card currently is
+        self.undo_stack = Stack() # stores actions the player has performed
+        self.redo_stack = Stack() # stores actions that have been undone and can be repeated.
 
-        self.new_game(rng)
+        self.new_game(rng) # creating the game object automatically starts a new game.
 
     # ==================================================================
     # Setup
     # ==================================================================
 
     def new_game(self, rng=None):
-        """Start a fresh game: new empty piles, then shuffle and deal.
+        #creating all the piles
+        self.piles = {} #empty dictionary to store all the piles
 
-        rng is an optional pseudo-random number generator, passed on to
-        shuffle_deck(). Tests pass random.Random(seed) so the deal is
-        repeatable; the real game passes nothing.
-        """
-        # ---- Dictionary 1: piles ------------------------------------
-        # Key:   pile name (a string), e.g. "tableau_3"
-        # Value: the pile object itself (a Stack or the stock Queue)
-        # Lets the game turn a name into the real pile in one O(1) step.
-        # A brand-new dictionary with brand-new empty piles is created on
-        # every new game, so nothing from the previous game can remain.
-        self.piles = {}
-        for column in range(TABLEAU_COUNT):
+        for column in range(TABLEAU_COUNT): # creating the tableau piles
             self.piles[f"tableau_{column}"] = Stack()
-        for number in range(FOUNDATION_COUNT):
+
+        for number in range(FOUNDATION_COUNT): # creating the foundation piles
             self.piles[f"foundation_{number}"] = Stack()
+
         self.piles["waste"] = Stack()
         self.piles["stock"] = Queue()
 
-        # ---- Dictionary 2: card_locations ---------------------------
-        # Key:   card id (a string), e.g. "10H"
-        # Value: {"card": <the Card object>, "pile": "tableau_3"}
-        # Example: card_locations["10H"] -> {"card": 10H(up), "pile": "tableau_3"}
-        # The face-up state is read from the Card object itself. That is
-        # the SAME object that sits inside the pile (a reference, not a
-        # copy), so the state is never stored twice.
+        # It clears the previous card-location information 
         self.card_locations = {}
-
-        # ---- Undo/redo history: two Stacks of records ---------------
-        # Each record is a small dictionary describing one action, e.g.
-        #   {"action": "move", "source": "tableau_3",
-        #    "destination": "foundation_0", "count": 1, "flipped": True}
-        #   {"action": "draw", "count": 3}
-        #   {"action": "recycle"}
-        # The most recent action is on top of undo_stack (LIFO), so undo
-        # always reverses the LAST thing that happened first.
-        # Dealing is not an action, so a new game starts with both empty.
+        # and creates fresh undo and redo histories.
         self.undo_stack = Stack()
         self.redo_stack = Stack()
 
-        # ---- Array/List: create and shuffle the 52-card deck --------
-        deck = create_deck()
+        # ---- Array, create and shuffle the 52-card deck --------
+        deck = create_deck() # array because the program needs to access cards by their index while dealing
         shuffle_deck(deck, rng)
 
-        # ---- Deal the tableau: column c gets c + 1 cards ------------
-        # 'next_card' is the position in the deck list of the next card
-        # to deal (array access by index).
+        # ---- Deal the tableau ------------
+
         next_card = 0
         for column in range(TABLEAU_COUNT):
             pile_name = f"tableau_{column}"
@@ -101,37 +54,18 @@ class KlondikeGame:
                 self._place(deck[next_card], pile_name)
                 next_card += 1
 
-            # Only the last card dealt to each column is turned face up.
-            # peek() returns the top card of the Stack without removing it.
             self.piles[pile_name].peek().flip_face_up()
 
         # ---- The remaining 24 cards go into the stock Queue ---------
-        # They stay face down. The first one enqueued is the first one
-        # that will be drawn (FIFO).
         while next_card < len(deck):
             self._place(deck[next_card], "stock")
             next_card += 1
-
-        # 'deck' is a local variable, so the list is discarded when this
-        # method ends. From now on every card lives in exactly one pile.
 
     # ==================================================================
     # Public methods (used by the UI and the tests)
     # ==================================================================
 
     def move_cards(self, card_id, destination):
-        """Move the chosen card, and every card on top of it, to 'destination'.
-
-        Returns (True, "") if the move was made, or (False, reason) if it is
-        illegal - in that case NOTHING in the game has changed.
-        """
-        # ---- Step 1: CHECK (only reads, never changes anything) -----
-        # _check_pick_up finds the cards to move. For a tableau column it
-        # WALKS the source pile from bottom to top (linked-list traversal)
-        # until it reaches the chosen card, then collects that card and
-        # every card above it. The number of cards to move is the length
-        # of that collection. Cost: O(n), where n is the number of cards
-        # in the source pile (at most 19 in a tableau column).
         error, source_name, moving_cards = self._check_pick_up(card_id)
         if error:
             return (False, error)
@@ -144,11 +78,6 @@ class KlondikeGame:
         count = len(moving_cards)
         flipped = self._apply_move(source_name, destination, count)
 
-        # ---- Step 3: RECORD the move so it can be undone ------------
-        # 'flipped' tells undo that a face-down card was turned face up.
-        # Undo must turn that card face down again FIRST (while it is
-        # still the top card of the source pile) and only THEN move the
-        # cards back on top of it.
         self._record({
             "action": "move",
             "source": source_name,
@@ -159,11 +88,6 @@ class KlondikeGame:
         return (True, "")
 
     def draw_from_stock(self):
-        """Draw from the stock, or recycle the waste if the stock is empty.
-
-        Returns True if cards were drawn or recycled, False if both the
-        stock and the waste are empty (nothing happens).
-        """
         stock = self.piles["stock"]
         waste = self.piles["waste"]
 
@@ -174,18 +98,12 @@ class KlondikeGame:
             self._record({"action": "recycle"})
             return True
 
-        # Record how many cards were ACTUALLY drawn (can be fewer than
-        # draw_count near the end of the stock), so undo returns exactly those.
         drawn = self._draw_cards(self.draw_count)
         self._record({"action": "draw", "count": drawn})
         return True
 
     def undo(self):
-        """Reverse the most recent action.
 
-        Returns True if something was undone, False if there is nothing to
-        undo (then nothing changes).
-        """
         if self.undo_stack.is_empty():
             return False
 
@@ -203,14 +121,6 @@ class KlondikeGame:
         return True
 
     def redo(self):
-        """Repeat the most recently undone action.
-
-        Returns True if something was redone, False if there is nothing to
-        redo (then nothing changes). Redo re-uses the same helpers as the
-        original action, so there is no second copy of the move/draw code.
-        The table is exactly as it was the first time, so the result
-        (including any flip) is the same.
-        """
         if self.redo_stack.is_empty():
             return False
 
@@ -223,8 +133,6 @@ class KlondikeGame:
         else:
             self._recycle_waste()
 
-        # Back onto the undo stack. The redo stack is NOT cleared here, so
-        # the player can redo several steps in a row.
         self.undo_stack.push(record)
         return True
 
@@ -235,20 +143,14 @@ class KlondikeGame:
         return not self.redo_stack.is_empty()
 
     def move_count(self):
-        """Number of actions made so far = number of records on the undo stack.
 
-        Undo lowers it and redo raises it automatically; there is no
-        separate counter that could get out of step.
-        """
         return len(self.undo_stack)
 
     def can_pick_up(self, card_id):
-        """True if the player may select this card (and the cards above it)."""
         error, _, _ = self._check_pick_up(card_id)
         return error == ""
 
     def is_won(self):
-        """True when every foundation holds 13 cards (all 52 cards)."""
         for number in range(FOUNDATION_COUNT):
             if len(self.piles[f"foundation_{number}"]) != 13:
                 return False
@@ -259,22 +161,14 @@ class KlondikeGame:
     # ==================================================================
 
     def _check_pick_up(self, card_id):
-        """Can this card be picked up? Which cards would move with it?
-
-        Returns (error, source_name, moving_cards):
-            error        - "" if allowed, otherwise the reason
-            source_name  - the pile the card is in
-            moving_cards - a temporary Python list of the cards that would
-                           move, from the chosen card up to the top. It only
-                           holds references for checking and is thrown away.
-        """
+        # checks whether the selected card exists in the dictionary.
         if card_id not in self.card_locations:
             return ("Unknown card", None, [])
 
-        # HashMap lookup, O(1): which card is this and which pile is it in?
-        entry = self.card_locations[card_id]
+        # HashMap
+        entry = self.card_locations[card_id] # find actual Card object.
         card = entry["card"]
-        source_name = entry["pile"]
+        source_name = entry["pile"] # find name of the pile containing it.
         source = self.piles[source_name]
 
         if source_name == "stock":

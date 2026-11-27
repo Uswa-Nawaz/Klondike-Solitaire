@@ -1,6 +1,5 @@
 """
-Start Klondike Solitaire (PyQt6 version).
-
+Start Klondike Solitaire 
 Run from the project folder with:
     python src\\main.py
 """

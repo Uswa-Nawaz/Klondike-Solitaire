@@ -1,28 +1,4 @@
-"""
-Hand-written data structures used by the Klondike Solitaire game.
-
-    Node        - one link in a chain of items
-    LinkedList  - a doubly linked list; the ONLY place where items are stored
-    Stack       - LIFO (last in, first out), built on top of a LinkedList
-    Queue       - FIFO (first in, first out), built on top of a LinkedList
-
-Stack and Queue use COMPOSITION: each one *has* a LinkedList inside it and
-only exposes the operations that make sense for that structure. Because
-the cards live inside the LinkedList nodes, no card is ever stored twice.
-
-Game usage:
-    Stack  -> 7 tableau columns, 4 foundations, the waste pile,
-              and the undo/redo history (14 stacks in total)
-    Queue  -> the stock (draw pile)
-"""
-
-
 class Node:
-    """One element of a doubly linked list.
-
-    A node holds an item (for example a Card) and two links:
-    'prev' points to the node before it, 'next' to the node after it.
-    """
 
     def __init__(self, item):
         self.item = item
@@ -32,9 +8,6 @@ class Node:
 
 class LinkedList:
     """A doubly linked list with head and tail pointers and a size counter.
-
-    Keeping BOTH ends (head and tail) and BOTH links per node (prev and next)
-    makes adding/removing at either end O(1) - no walking through the list.
     """
 
     def __init__(self):
@@ -80,12 +53,7 @@ class LinkedList:
         self.size += 1
 
     def append_list(self, other):
-        """Move ALL nodes of 'other' onto the end of this list. O(1).
 
-        No nodes are copied: we only connect our tail to other's head.
-        Afterwards 'other' is empty, because its nodes now belong to us.
-        Used for moving a run of tableau cards onto another column.
-        """
         if other is self:
             raise ValueError("cannot append a linked list to itself")
         if other.is_empty():
@@ -139,15 +107,6 @@ class LinkedList:
         return removed.item
 
     def split_off_last(self, count):
-        """Detach the last 'count' nodes and return them as a new LinkedList.
-
-        The detached nodes keep their original order. Cost: O(count) to
-        walk back from the tail to the cut point, then O(1) to cut.
-        Used for picking up a run of face-up cards from a tableau column.
-
-        Example: [A, B, C, D].split_off_last(2) -> this list [A, B],
-                 returned list [C, D].
-        """
         if count < 1 or count > self.size:
             raise ValueError(
                 f"cannot split off {count} items from a list of size {self.size}"
@@ -188,12 +147,7 @@ class LinkedList:
     # ------------------------------------------------------------------
 
     def __iter__(self):
-        """Visit every item from head to tail. O(n).
 
-        Lets us write:  for item in my_list:  ...  or  list(my_list).
-        'yield' hands back one item at a time and then continues from
-        where it stopped, following the 'next' links.
-        """
         current = self.head
         while current is not None:
             yield current.item
@@ -201,11 +155,6 @@ class LinkedList:
 
 
 class Stack:
-    """LIFO stack built on a LinkedList (composition).
-
-    The tail of the linked list is the TOP of the stack and the head is the
-    BOTTOM. Only the top can be pushed to or popped from.
-    """
 
     def __init__(self):
         self._items = LinkedList()
@@ -233,12 +182,7 @@ class Stack:
         return len(self._items)
 
     def pop_many(self, count):
-        """Remove the top 'count' items TOGETHER and return them as a LinkedList.
 
-        Like lifting several plates off the top at once: their order is kept
-        (bottom-most of the group first). The nodes are detached, not copied.
-        Used to pick up a run of cards from a tableau column.
-        """
         if count < 1 or count > len(self):
             raise ValueError(
                 f"cannot pop {count} items from a stack of size {len(self)}"
@@ -246,11 +190,7 @@ class Stack:
         return self._items.split_off_last(count)
 
     def push_many(self, items):
-        """Place a LinkedList of items (from pop_many) on top, keeping order.
 
-        The given list's nodes are re-linked onto this stack and the given
-        list becomes empty. Used to drop a run of cards onto a column.
-        """
         self._items.append_list(items)
 
     def clear(self):
@@ -262,11 +202,6 @@ class Stack:
 
 
 class Queue:
-    """FIFO queue built on a LinkedList (composition).
-
-    Items join at the BACK (the tail) and leave from the FRONT (the head),
-    so the first item added is the first item removed.
-    """
 
     def __init__(self):
         self._items = LinkedList()
