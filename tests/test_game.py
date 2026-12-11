@@ -889,5 +889,171 @@ class FoundationShortcutTests(unittest.TestCase):
         self.assertTrue(game.is_won())
 
 
+# ======================================================================
+# Web Phase 4A: scoring (Windows Standard scoring)
+# ======================================================================
+
+class ScoringTests(unittest.TestCase):
+
+    def assert_move_scores(self, game, card_id, destination, expected_score):
+        ok, reason = game.move_cards(card_id, destination)
+        self.assertTrue(ok, reason)
+        self.assertEqual(game.score, expected_score)
+
+    def test_new_game_starts_at_zero(self):
+        game = seeded_game()
+        self.assertEqual(game.score, 0)
+
+    def test_waste_to_tableau_is_5(self):
+        game = empty_table()
+        place(game, "tableau_0", "8S")
+        place(game, "waste", "7H")
+        self.assert_move_scores(game, "7H", "tableau_0", 5)
+
+    def test_waste_to_foundation_is_10(self):
+        game = empty_table()
+        place(game, "waste", "AH")
+        self.assert_move_scores(game, "AH", "foundation_0", 10)
+
+    def test_tableau_to_foundation_is_10(self):
+        game = empty_table()
+        place(game, "tableau_0", "AH")
+        self.assert_move_scores(game, "AH", "foundation_0", 10)
+
+    def test_tableau_to_tableau_is_0(self):
+        game = empty_table()
+        place(game, "tableau_0", "8S")
+        place(game, "tableau_1", "7H")
+        self.assert_move_scores(game, "7H", "tableau_0", 0)
+
+    def test_turning_over_a_card_adds_5(self):
+        game = empty_table()
+        place(game, "tableau_0", "8S")
+        place(game, "tableau_1", "2D", face_up=False)
+        place(game, "tableau_1", "7H")
+        self.assert_move_scores(game, "7H", "tableau_0", 5)      # 0 + flip 5
+
+    def test_foundation_move_that_turns_over_a_card_is_15(self):
+        game = empty_table()
+        place(game, "tableau_0", "2D", face_up=False)
+        place(game, "tableau_0", "AH")
+        self.assert_move_scores(game, "AH", "foundation_0", 15)  # 10 + flip 5
+
+    def test_foundation_to_tableau_is_minus_15(self):
+        game = empty_table()
+        place(game, "foundation_0", "AH")
+        place(game, "foundation_0", "2H")
+        place(game, "tableau_0", "3S")
+        game.score = 40
+        self.assert_move_scores(game, "2H", "tableau_0", 25)
+
+    def test_drawing_scores_nothing(self):
+        game = seeded_game()
+        game.draw_from_stock()
+        self.assertEqual(game.score, 0)
+        self.assertEqual(game.undo_stack.peek()["points"], 0)
+
+    def test_recycle_penalty_draw_one_is_100(self):
+        game = seeded_game()
+        game.score = 150
+        for _ in range(24):
+            game.draw_from_stock()
+        game.draw_from_stock()                    # the recycle
+        self.assertEqual(game.undo_stack.peek()["action"], "recycle")
+        self.assertEqual(game.score, 50)
+
+    def test_recycle_penalty_draw_three_is_20(self):
+        game = seeded_game()
+        game.draw_count = 3
+        game.score = 150
+        for _ in range(8):                        # 8 x 3 = all 24 stock cards
+            game.draw_from_stock()
+        game.draw_from_stock()                    # the recycle
+        self.assertEqual(game.undo_stack.peek()["action"], "recycle")
+        self.assertEqual(game.score, 130)
+
+    def test_score_never_goes_below_zero(self):
+        game = seeded_game()
+        for _ in range(25):                       # 24 draws + 1 recycle at score 0
+            game.draw_from_stock()
+        self.assertEqual(game.score, 0)
+        self.assertEqual(game.undo_stack.peek()["points"], 0)   # nothing was taken
+
+    def test_floor_at_zero_is_undone_exactly(self):
+        """Score 5, then a -15 move: the score stops at 0 (applied change -5).
+        Undo must give back exactly 5, not 15."""
+        game = empty_table()
+        place(game, "tableau_0", "4S")
+        place(game, "waste", "3H")
+        place(game, "foundation_0", "AD")
+        place(game, "foundation_0", "2D")
+        place(game, "tableau_1", "3C")
+        self.assert_move_scores(game, "3H", "tableau_0", 5)     # waste -> tableau
+        self.assert_move_scores(game, "2D", "tableau_1", 0)     # -15, stopped at 0
+        self.assertEqual(game.undo_stack.peek()["points"], -5)
+
+        self.assertTrue(game.undo())
+        self.assertEqual(game.score, 5)
+        self.assertTrue(game.redo())
+        self.assertEqual(game.score, 0)
+        self.assertTrue(game.undo())
+        self.assertTrue(game.undo())
+        self.assertEqual(game.score, 0)
+
+    def test_undo_and_redo_restore_the_score(self):
+        game = empty_table()
+        place(game, "tableau_0", "5S", face_up=False)
+        place(game, "tableau_0", "AH")
+        game.move_cards("AH", "foundation_0")
+        self.assertEqual(game.score, 15)
+        game.undo()
+        self.assertEqual(game.score, 0)
+        game.redo()
+        self.assertEqual(game.score, 15)
+
+    def test_move_to_foundation_is_scored(self):
+        game = empty_table()
+        place(game, "waste", "AS")
+        ok, _ = game.move_to_foundation("AS")
+        self.assertTrue(ok)
+        self.assertEqual(game.score, 10)
+
+    def test_illegal_move_does_not_change_the_score(self):
+        game = empty_table()
+        place(game, "tableau_0", "8S")
+        place(game, "tableau_1", "7C")
+        game.score = 20
+        ok, _ = game.move_cards("7C", "tableau_0")
+        self.assertFalse(ok)
+        self.assertEqual(game.score, 20)
+
+    def test_new_game_resets_the_score(self):
+        game = empty_table()
+        place(game, "waste", "AS")
+        game.move_cards("AS", "foundation_0")
+        game.new_game(random.Random(1))
+        self.assertEqual(game.score, 0)
+
+    def test_score_after_undo_all_and_redo_all(self):
+        """Property test: after many real actions, undoing everything gives
+        0 points and redoing everything gives exactly the same final score."""
+        for seed in (3, 11, 42):
+            for draw_count in (1, 3):
+                with self.subTest(seed=seed, draw_count=draw_count):
+                    game = seeded_game(seed)
+                    game.draw_count = draw_count
+                    play_many_actions(game, rounds=60)
+                    final_score = game.score
+                    self.assertGreaterEqual(final_score, 0)
+
+                    while game.undo():
+                        self.assertGreaterEqual(game.score, 0)
+                    self.assertEqual(game.score, 0)
+
+                    while game.redo():
+                        pass
+                    self.assertEqual(game.score, final_score)
+
+
 if __name__ == "__main__":
     unittest.main()

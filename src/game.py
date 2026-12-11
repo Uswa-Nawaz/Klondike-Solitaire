@@ -4,6 +4,13 @@ from data_structures import Queue, Stack
 TABLEAU_COUNT = 7
 FOUNDATION_COUNT = 4
 
+# ---- Scoring (Windows "Standard" scoring) ----------------------------
+POINTS_WASTE_TO_TABLEAU = 5
+POINTS_TO_FOUNDATION = 10          # from the waste or from a column
+POINTS_FLIP = 5                    # a face-down column card is turned over
+POINTS_FOUNDATION_TO_TABLEAU = -15
+RECYCLE_PENALTY = {1: -100, 3: -20}   # turning the waste over, per draw mode
+
 
 class KlondikeGame:
     # manages the entire game state: the piles, the cards, and the undo/redo history.
@@ -40,6 +47,7 @@ class KlondikeGame:
         # and creates fresh undo and redo histories.
         self.undo_stack = Stack()
         self.redo_stack = Stack()
+        self.score = 0 # every new deal starts at 0 points
 
         # ---- Array, create and shuffle the 52-card deck --------
         deck = create_deck() # array because the program needs to access cards by their index while dealing
@@ -77,6 +85,7 @@ class KlondikeGame:
         # ---- Step 2: CHANGE (all checks passed) ---------------------
         count = len(moving_cards)
         flipped = self._apply_move(source_name, destination, count)
+        points = self._add_points(self._points_for_move(source_name, destination, flipped))
 
         self._record({
             "action": "move",
@@ -84,6 +93,7 @@ class KlondikeGame:
             "destination": destination,
             "count": count,
             "flipped": flipped,
+            "points": points,   # the score change actually applied (for undo/redo)
         })
         return (True, "")
 
@@ -95,11 +105,12 @@ class KlondikeGame:
             if waste.is_empty():
                 return False
             self._recycle_waste()
-            self._record({"action": "recycle"})
+            points = self._add_points(RECYCLE_PENALTY.get(self.draw_count, 0))
+            self._record({"action": "recycle", "points": points})
             return True
 
         drawn = self._draw_cards(self.draw_count)
-        self._record({"action": "draw", "count": drawn})
+        self._record({"action": "draw", "count": drawn, "points": 0})
         return True
 
     def undo(self):
@@ -115,6 +126,9 @@ class KlondikeGame:
             self._undo_draw(record["count"])
         else:
             self._undo_recycle()
+
+        # Take back exactly the points this action added (or removed).
+        self.score -= record["points"]
 
         # Keep the record so the action can be redone.
         self.redo_stack.push(record)
@@ -132,6 +146,10 @@ class KlondikeGame:
             self._draw_cards(record["count"])
         else:
             self._recycle_waste()
+
+        # Redo starts from the same position as the first time, so the
+        # same score change applies again.
+        self.score += record["points"]
 
         self.undo_stack.push(record)
         return True
@@ -278,9 +296,34 @@ class KlondikeGame:
     def _is_foundation(self, pile_name):
         return pile_name.startswith("foundation_")
 
+    def _points_for_move(self, source_name, destination, flipped):
+        # The score rule for one legal move (Windows Standard scoring).
+        points = 0
+        if source_name == "waste" and self._is_tableau(destination):
+            points += POINTS_WASTE_TO_TABLEAU
+        elif self._is_foundation(destination):
+            points += POINTS_TO_FOUNDATION
+        elif self._is_foundation(source_name) and self._is_tableau(destination):
+            points += POINTS_FOUNDATION_TO_TABLEAU
+        if flipped:
+            points += POINTS_FLIP
+        return points
+
     # ==================================================================
     # Changes (the ONLY methods that put cards into piles)
     # ==================================================================
+
+    def _add_points(self, points):
+        """Change the score, but never below 0. Returns the change ACTUALLY made.
+
+        Example: score 3, a move worth -15 -> the score becomes 0, so the
+        applied change is -3. That -3 is stored in the undo record, so undo
+        adds back exactly 3 (storing -15 would wrongly give 15).
+        """
+        new_score = max(0, self.score + points)
+        applied = new_score - self.score
+        self.score = new_score
+        return applied
 
     def _record(self, record):
         """Save a NEW action on the undo stack and forget the redo history.
