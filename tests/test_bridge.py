@@ -330,6 +330,25 @@ class WebFilesTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(os.path.isfile(os.path.join(PROJECT, "web", path)))
 
+    def test_web_pip_layouts_match_the_desktop(self):
+        """app.js keeps a copy of PIP_LAYOUTS from table_view.py; both must be equal.
+
+        The copy sits between two marker lines in app.js and is written as
+        JSON, so Python can read it with json.loads.
+        """
+        from table_view import PIP_LAYOUTS   # the desktop file (needs PyQt6, like test_ui_smoke)
+
+        with open(os.path.join(PROJECT, "web", "app.js"), encoding="utf-8") as file:
+            source = file.read()
+        block = source.split("// PIP_LAYOUTS-START")[1].split("// PIP_LAYOUTS-END")[0]
+        # Keep only the {...} part: drop "const PIP_LAYOUTS =" and the final ";".
+        web_layouts = json.loads(block[block.index("{"):block.rindex("}") + 1])
+
+        converted = {}
+        for rank, pips in web_layouts.items():
+            converted[int(rank)] = [tuple(pip) for pip in pips]
+        self.assertEqual(converted, PIP_LAYOUTS)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,8 +7,9 @@
 //   3. Turn taps, drags and double-taps into bridge calls, then draw the
 //      table again.
 // The only things it remembers are display-only: which card is selected
-// (like selected_card_id in the desktop version's table_view.py) and,
-// while a finger or mouse button is down, the press or drag in progress.
+// (like selected_card_id in the desktop version's table_view.py), the
+// press or drag in progress, which screen is open, and whether a game is
+// in progress (so the menu can offer Resume).
 
 // ---------------------------------------------------------------------
 // Settings
@@ -31,14 +32,58 @@ const SUIT_SYMBOLS = {
   spades: "♠︎",
 };
 
+// Pip positions for number cards 2-10, copied from PIP_LAYOUTS in
+// src/table_view.py. Each pip is [x, y] as a fraction of the card's width
+// and height. tests/test_bridge.py checks that both copies are identical,
+// so the block between the two marker lines must stay valid JSON.
+// PIP_LAYOUTS-START
+const PIP_LAYOUTS = {
+  "2": [[0.5, 0.25], [0.5, 0.75]],
+  "3": [[0.5, 0.25], [0.5, 0.5], [0.5, 0.75]],
+  "4": [[0.32, 0.25], [0.68, 0.25],
+        [0.32, 0.75], [0.68, 0.75]],
+  "5": [[0.32, 0.25], [0.68, 0.25],
+        [0.5, 0.5],
+        [0.32, 0.75], [0.68, 0.75]],
+  "6": [[0.32, 0.25], [0.68, 0.25],
+        [0.32, 0.5], [0.68, 0.5],
+        [0.32, 0.75], [0.68, 0.75]],
+  "7": [[0.32, 0.25], [0.68, 0.25],
+        [0.5, 0.375],
+        [0.32, 0.5], [0.68, 0.5],
+        [0.32, 0.75], [0.68, 0.75]],
+  "8": [[0.32, 0.25], [0.68, 0.25],
+        [0.5, 0.375],
+        [0.32, 0.5], [0.68, 0.5],
+        [0.5, 0.625],
+        [0.32, 0.75], [0.68, 0.75]],
+  "9": [[0.32, 0.25], [0.68, 0.25],
+        [0.32, 0.417], [0.68, 0.417],
+        [0.5, 0.5],
+        [0.32, 0.583], [0.68, 0.583],
+        [0.32, 0.75], [0.68, 0.75]],
+  "10": [[0.32, 0.25], [0.68, 0.25],
+         [0.5, 0.333],
+         [0.32, 0.417], [0.68, 0.417],
+         [0.32, 0.583], [0.68, 0.583],
+         [0.5, 0.667],
+         [0.32, 0.75], [0.68, 0.75]]
+};
+// PIP_LAYOUTS-END
+
 // How much of a covered card shows in a column (as a part of the card height),
 // the same values as the desktop version.
 const FACE_DOWN_GAP = 0.11;
 const FACE_UP_GAP = 0.23;
+const FACE_UP_GAP_COMPACT = 0.32; // compact cards have a bigger corner rank
 const WASTE_FAN_GAP = 0.28; // Draw 3 sideways overlap (part of the card width)
+
+// Cards narrower than this (in pixels) are drawn in the simpler "compact" style.
+const COMPACT_CARD_WIDTH = 70;
 
 const HINT = "Drag a card, or click it and then click where it should go. Double-click sends a card to a foundation.";
 const MESSAGE_DURATION_MS = 3000;
+const HINT_DURATION_MS = 6000;
 
 // A press becomes a drag only after the pointer moves this far (pixels).
 // Fingers wobble more than mice, so touch gets a bigger allowance.
@@ -53,17 +98,28 @@ const DOUBLE_TAP_MS = 350;
 // ---------------------------------------------------------------------
 
 const table = document.getElementById("table");
-const messageBar = document.getElementById("message-bar");
-const playButton = document.getElementById("play-button");
+const toast = document.getElementById("toast");
+const resumeButton = document.getElementById("resume-button");
+const newGameButton = document.getElementById("new-game-button");
+const menuButtons = document.getElementById("menu-buttons");
+const confirmNewGame = document.getElementById("confirm-new-game");
 const loadStatus = document.getElementById("load-status");
+const menuButton = document.getElementById("menu-button");
+const gameActions = document.getElementById("game-actions");
 const undoButton = document.getElementById("undo-button");
 const redoButton = document.getElementById("redo-button");
+const winSummary = document.getElementById("win-summary");
+
+// The same width as "max-width: 700px" in style.css: the phone layout.
+const narrowScreen = window.matchMedia("(max-width: 700px)");
 
 let bridge = null;      // the Python bridge module, once Pyodide has loaded it
 let selected = null;    // the selected card: { cardId: "7H", pile: "tableau_2", time: ... }, or null
 let press = null;       // the mouse button / finger that is down right now, or null
 let drag = null;        // the cards being dragged right now, or null
-let messageTimer = null;
+let gameInProgress = false;           // true from New Game until the game is won
+let instructionsReturnTo = "menu";    // where Back on the Instructions screen goes
+let toastTimer = null;
 
 // =====================================================================
 // 1. Loading Python
@@ -87,12 +143,12 @@ async function startPython() {
     }
 
     bridge = pyodide.pyimport("bridge"); // a normal Python import
-    playButton.disabled = false;
-    playButton.textContent = "Play";
+    newGameButton.disabled = false;
+    newGameButton.textContent = "New Game";
     loadStatus.hidden = true;
   } catch (error) {
     console.error(error);
-    playButton.textContent = "Unavailable";
+    newGameButton.textContent = "Unavailable";
     loadStatus.textContent = "Couldn't load Python — check your connection";
     loadStatus.classList.add("error");
   }
@@ -154,10 +210,16 @@ function render() {
 
   table.replaceChildren(topRow, tableauRow); // swap the old table for the new one
 
+  // Now that the table is on the page we can measure a card. Small cards
+  // switch to the compact style (see "Compact cards" in style.css).
+  const compact = topRow.firstElementChild.offsetWidth < COMPACT_CARD_WIDTH;
+  table.classList.toggle("compact", compact);
+
   // Card positions in a column depend on how tall the column is on this
   // screen, so they are set after the table is on the page.
+  const faceUpGap = compact ? FACE_UP_GAP_COMPACT : FACE_UP_GAP;
   for (const column of columns) {
-    positionColumnCards(column.element, column.cards);
+    positionColumnCards(column.element, column.cards, faceUpGap);
   }
 
   undoButton.disabled = !state.can_undo;
@@ -165,6 +227,8 @@ function render() {
 
   if (state.is_won) {
     selected = null;
+    gameInProgress = false;
+    winSummary.textContent = `Moves: ${state.moves}`;
     showScreen("win");
   }
 }
@@ -175,7 +239,7 @@ function makeStock(stockCount) {
     slot.append(makeCard({ face_up: false }, "stock"));
     slot.append(makeElement("span", "badge", String(stockCount)));
   } else {
-    slot.append(makeElement("span", "slot-mark", "↻")); // "turn the waste over"
+    slot.append(makeElement("span", "stock-ring")); // "click to turn the waste over"
   }
   return slot;
 }
@@ -223,10 +287,10 @@ function addCards(column, cards, pileName) {
 
 // Each card's distance from the top of its column, in card heights.
 // Tall columns are squeezed to fit, like card_positions() in table_view.py.
-function positionColumnCards(column, cards) {
+function positionColumnCards(column, cards, faceUpGap) {
   const gaps = [];
   for (const card of cards.slice(0, -1)) {
-    gaps.push(card.face_up ? FACE_UP_GAP : FACE_DOWN_GAP);
+    gaps.push(card.face_up ? faceUpGap : FACE_DOWN_GAP);
   }
   const total = gaps.reduce((sum, gap) => sum + gap, 0);
 
@@ -254,30 +318,63 @@ function makeSlot(pileName, extraClass) {
   return slot;
 }
 
-// One card. Face-down cards come from the bridge without an id,
-// so they can only be drawn as a card back.
+// One card, drawn like draw_card_face() in table_view.py. Face-down cards
+// come from the bridge without an id, so they can only be a card back.
 function makeCard(card, pileName) {
   const element = makeElement("div", "card");
   element.dataset.pile = pileName;
   if (!card.face_up) {
-    element.classList.add("back");
+    element.classList.add("back"); // the pattern is drawn by style.css
     return element;
   }
 
   element.dataset.cardId = card.id;
-  element.classList.add(card.colour); // "red" or "black" sets the text colour
+  element.classList.add(card.colour); // "red" or "black" sets the colour of everything on it
   const symbol = SUIT_SYMBOLS[card.suit];
-  element.append(makeElement("span", "corner top", card.label + symbol));
-  element.append(makeElement("span", "corner bottom", card.label + symbol));
+  element.append(makeCorner(card.label, symbol, "top"));
+  element.append(makeCorner(card.label, symbol, "bottom")); // turned upside down by CSS
 
   if (card.rank > 10) {
-    element.append(makeElement("span", "centre face", card.label)); // J, Q, K in a frame
+    element.append(makeFaceFrame(card.label, symbol));     // J, Q, K
   } else if (card.rank === 1) {
-    element.append(makeElement("span", "centre ace", symbol));
+    element.append(makeElement("span", "ace-pip", symbol)); // one large symbol
   } else {
-    element.append(makeElement("span", "centre", symbol));
+    addPips(element, card.rank, symbol);                     // 2 - 10
   }
   return element;
+}
+
+// Rank and suit in a corner, e.g. "10" + "♥".
+function makeCorner(label, symbol, position) {
+  const corner = makeElement("span", `corner ${position}`);
+  corner.append(makeElement("span", "rank", label), makeElement("span", "suit", symbol));
+  return corner;
+}
+
+// Number cards: one symbol per position in PIP_LAYOUTS.
+function addPips(element, rank, symbol) {
+  for (const [x, y] of PIP_LAYOUTS[rank]) {
+    // left/top are percentages of the card; style.css centres the symbol
+    // on that point. Pips in the bottom half (y > 0.5) are upside down.
+    const pip = makeElement("span", y > 0.5 ? "pip flipped" : "pip", symbol);
+    pip.style.left = `${x * 100}%`;
+    pip.style.top = `${y * 100}%`;
+    element.append(pip);
+  }
+  // Compact cards hide the pips and show this one big symbol instead.
+  element.append(makeElement("span", "compact-pip", symbol));
+}
+
+// J, Q, K: a gold frame with diamonds on its corners, the letter and the suit
+// (draw_face_frame() in table_view.py).
+function makeFaceFrame(letter, symbol) {
+  const frame = makeElement("span", "face-frame");
+  for (const position of ["top-left", "top-right", "bottom-left", "bottom-right"]) {
+    frame.append(makeElement("span", `frame-diamond ${position}`));
+  }
+  frame.append(makeElement("span", "face-letter", letter));
+  frame.append(makeElement("span", "face-suit", symbol));
+  return frame;
 }
 
 function markIfSelected(element, isSelected) {
@@ -541,43 +638,68 @@ function sendToFoundation(cardId) {
 }
 
 // =====================================================================
-// Screens, buttons and the message bar
+// 6. Screens, the menu and the toast
 // =====================================================================
 
 function showScreen(name) {
+  closeDropdown();
   for (const screen of document.querySelectorAll(".screen")) {
     screen.hidden = screen.id !== `${name}-screen`;
   }
-  if (name === "game") {
-    showMessage(HINT, false);
+  if (name === "menu") {
+    updateMenu();
+  } else if (name === "game") {
     render();
   }
 }
 
-// Show a message for a few seconds, then go back to the hint.
-function showMessage(text, isError) {
-  messageBar.textContent = text;
-  messageBar.classList.toggle("error", isError);
-  clearTimeout(messageTimer);
-  if (text !== HINT) {
-    messageTimer = setTimeout(() => showMessage(HINT, false), MESSAGE_DURATION_MS);
-  }
+// Resume appears only while a game is in progress. New Game is the gold
+// main button when there is nothing to resume, and a green one otherwise.
+function updateMenu() {
+  resumeButton.hidden = !gameInProgress;
+  newGameButton.classList.toggle("primary", !gameInProgress);
+  menuButtons.hidden = false;
+  confirmNewGame.hidden = true;
 }
 
-function play() {
-  // Like the desktop: Play returns to the current game, or deals a new one if it was won.
-  const state = getState();
-  if (state !== null && state.is_won) {
-    callBridge(() => bridge.new_game());
-  }
+function resumeGame() {
   selected = null;
   showScreen("game");
 }
 
-function playAgain() {
+// Menu -> New Game. If a game with moves is in progress, ask first
+// (inside the panel, instead of the browser's plain confirm() box).
+function askForNewGame() {
+  const state = getState();
+  if (gameInProgress && state !== null && state.moves > 0) {
+    menuButtons.hidden = true;
+    confirmNewGame.hidden = false;
+  } else {
+    startNewGame();
+  }
+}
+
+function startNewGame() {
   callBridge(() => bridge.new_game());
   selected = null;
+  gameInProgress = true;
   showScreen("game");
+  showMessage(HINT, false, HINT_DURATION_MS);
+}
+
+function openInstructions(returnTo) {
+  instructionsReturnTo = returnTo;
+  showScreen("instructions");
+}
+
+// Show a short message that floats above the table, then fades away.
+// Errors are shown in warm red.
+function showMessage(text, isError, duration = MESSAGE_DURATION_MS) {
+  toast.textContent = text;
+  toast.classList.toggle("error", isError);
+  toast.classList.add("visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("visible"), duration);
 }
 
 function undoOrRedo(action) {
@@ -586,28 +708,96 @@ function undoOrRedo(action) {
   render();
 }
 
+// ---- The top bar's menu button and the phone drop-down ----------------
+
+// Wide screens: the menu button opens the start menu.
+// Phones: it opens a drop-down list with the game actions.
+function handleMenuButton() {
+  if (narrowScreen.matches) {
+    const open = !gameActions.classList.contains("open");
+    gameActions.classList.toggle("open", open);
+    menuButton.setAttribute("aria-expanded", String(open));
+  } else {
+    showScreen("menu");
+  }
+}
+
+function closeDropdown() {
+  gameActions.classList.remove("open");
+  menuButton.setAttribute("aria-expanded", "false");
+}
+
+// A press outside the open drop-down only closes it. It is caught before
+// it reaches the table, so it can't accidentally move a card as well.
+function closeDropdownOnOutsidePress(event) {
+  if (!gameActions.classList.contains("open")) {
+    return;
+  }
+  if (gameActions.contains(event.target) || menuButton.contains(event.target)) {
+    return;
+  }
+  closeDropdown();
+  event.stopPropagation();
+}
+
+// Six gold diamonds on every panel (corners and the middle of top and bottom).
+function addPanelDiamonds() {
+  const positions = ["top-left", "top-middle", "top-right",
+                     "bottom-left", "bottom-middle", "bottom-right"];
+  for (const panel of document.querySelectorAll(".panel")) {
+    for (const position of positions) {
+      panel.append(makeElement("span", `panel-diamond ${position}`));
+    }
+  }
+}
+
+// =====================================================================
+// Start-up: connect the listeners
+// =====================================================================
+
 // One set of listeners for the whole table ("event delegation").
 table.addEventListener("pointerdown", handlePointerDown);
 table.addEventListener("pointermove", handlePointerMove);
 table.addEventListener("pointerup", handlePointerUp);
 table.addEventListener("pointercancel", cancelPress);
 table.addEventListener("lostpointercapture", cancelPress); // after pointerup, press is already null
-playButton.addEventListener("click", play);
-document.getElementById("instructions-button").addEventListener("click", () => showScreen("instructions"));
-document.getElementById("back-button").addEventListener("click", () => showScreen("menu"));
-document.getElementById("menu-button").addEventListener("click", () => showScreen("menu"));
-document.getElementById("play-again-button").addEventListener("click", playAgain);
-document.getElementById("win-menu-button").addEventListener("click", () => showScreen("menu"));
+
+// Menu screen
+resumeButton.addEventListener("click", resumeGame);
+newGameButton.addEventListener("click", askForNewGame);
+document.getElementById("confirm-yes-button").addEventListener("click", startNewGame);
+document.getElementById("confirm-no-button").addEventListener("click", updateMenu);
+document.getElementById("instructions-button").addEventListener("click", () => openInstructions("menu"));
+document.getElementById("back-button").addEventListener("click", () => showScreen(instructionsReturnTo));
+
+// Game screen top bar and drop-down
+menuButton.addEventListener("click", handleMenuButton);
+document.getElementById("dropdown-instructions-button").addEventListener("click", () => openInstructions("game"));
+document.getElementById("dropdown-menu-button").addEventListener("click", () => showScreen("menu"));
 undoButton.addEventListener("click", () => undoOrRedo(() => bridge.undo()));
 redoButton.addEventListener("click", () => undoOrRedo(() => bridge.redo()));
+window.addEventListener("pointerdown", closeDropdownOnOutsidePress, true); // true: before the table sees it
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeDropdown();
+  }
+});
+
+// Win screen
+document.getElementById("play-again-button").addEventListener("click", startNewGame);
+document.getElementById("win-menu-button").addEventListener("click", () => showScreen("menu"));
 
 // When the window changes size (or a phone is rotated), lay the table out again.
 // A drag in progress is cancelled first: render() replaces the dragged elements.
 window.addEventListener("resize", () => {
   cancelPress();
+  if (!narrowScreen.matches) {
+    closeDropdown();
+  }
   if (!document.getElementById("game-screen").hidden) {
     render();
   }
 });
 
+addPanelDiamonds();
 startPython();

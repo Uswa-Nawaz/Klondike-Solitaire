@@ -4,6 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Klondike Solitaire</title>
+  <meta name="description" content="Klondike Solitaire in your browser: a Python game engine with hand-made stack, queue and linked list, running client-side with Pyodide.">
+  <!-- The colour of the browser's address bar on phones -->
+  <meta name="theme-color" content="#0c3622">
+  <!-- Tab icon: a gold spade on green, drawn as SVG right here (nothing to download) -->
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%231c5539'/><path fill='%23e3c46d' d='M32 7C24 19 9 26 9 38c0 8 6 13 13 13 4 0 7-2 9-4l-3 11h8l-3-11c2 2 5 4 9 4 7 0 13-5 13-13C55 26 40 19 32 7z'/></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,13 +17,37 @@
        by adding or removing the "hidden" attribute. -->
 
   <!-- ===== Start menu ===== -->
-  <section id="menu-screen" class="screen">
+  <section id="menu-screen" class="screen menu-screen">
+    <!-- Four big, very faint suits in the corners, like the desktop menu -->
+    <div class="corner-suits" aria-hidden="true">
+      <span class="corner-suit top-left">&spades;&#xFE0E;</span>
+      <span class="corner-suit top-right">&hearts;&#xFE0E;</span>
+      <span class="corner-suit bottom-left">&diams;&#xFE0E;</span>
+      <span class="corner-suit bottom-right">&clubs;&#xFE0E;</span>
+    </div>
+
     <div class="panel">
       <h1 class="title">Klondike Solitaire</h1>
-      <p class="suit-row">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
-      <button id="play-button" class="button primary" disabled>Loading Python…</button>
-      <button id="instructions-button" class="button">Instructions</button>
-      <p id="load-status" class="load-status">Loading the game engine…</p>
+      <p class="suit-row" aria-hidden="true">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
+
+      <div id="menu-buttons" class="menu-buttons">
+        <!-- Resume is shown only while a game is in progress -->
+        <button id="resume-button" class="button primary" hidden>Resume</button>
+        <button id="new-game-button" class="button primary" disabled>Loading…</button>
+        <button id="instructions-button" class="button">Instructions</button>
+      </div>
+
+      <!-- Shown instead of the buttons when New Game would end a game in progress -->
+      <div id="confirm-new-game" class="confirm" hidden>
+        <p>Start a new game? Your current game will be lost.</p>
+        <button id="confirm-yes-button" class="button primary">New Game</button>
+        <button id="confirm-no-button" class="button">Cancel</button>
+      </div>
+
+      <p id="load-status" class="load-status">
+        <span class="loading-suits" aria-hidden="true"><span>&spades;&#xFE0E;</span><span>&hearts;&#xFE0E;</span><span>&diams;&#xFE0E;</span><span>&clubs;&#xFE0E;</span></span>
+        Loading Python… the first visit can take a few seconds.
+      </p>
     </div>
   </section>
 
@@ -43,29 +72,61 @@
         click the pile where it should go; click it again to cancel.
         <b>Double-click</b> (double-tap on a phone) a card to send it to a
         foundation. <b>Undo</b> and <b>Redo</b> take back or repeat moves.
-        <b>Menu</b> returns to the start menu; your game is kept.</p>
+        <b>Menu</b> returns to the start menu; your game is kept, and
+        <b>Resume</b> continues it.</p>
       <button id="back-button" class="button">Back</button>
     </div>
   </section>
 
   <!-- ===== Game ===== -->
   <section id="game-screen" class="screen game-screen" hidden>
-    <div class="top-bar">
-      <button id="undo-button" class="button small outline">Undo</button>
-      <button id="redo-button" class="button small outline">Redo</button>
-      <span class="spacer"></span>
-      <button id="menu-button" class="button small subtle">Menu</button>
-    </div>
+    <!-- The top bar has four groups. Phase 4 adds its buttons and numbers
+         to the empty groups; the layout already has room for them. -->
+    <header class="top-bar">
+      <div class="bar-group bar-nav">
+        <!-- Wide screens: opens the start menu. Phones: opens the drop-down. -->
+        <button id="menu-button" class="button bar-button subtle" aria-label="Menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          <span class="label">Menu</span>
+        </button>
+      </div>
+
+      <!-- Game actions. Wide screens: a row in the bar. Phones: the drop-down
+           list under the menu button. Phase 4: New Game, Restart Deal, Draw 1/3. -->
+      <div id="game-actions" class="bar-group bar-actions">
+        <button id="dropdown-instructions-button" class="button bar-button dropdown-only">Instructions</button>
+        <button id="dropdown-menu-button" class="button bar-button dropdown-only">Main menu</button>
+      </div>
+
+      <!-- Phase 4: moves, time and score, centred in the bar -->
+      <div id="game-stats" class="bar-group bar-stats"></div>
+
+      <!-- Play helpers. Phase 4 adds Hint before Undo. -->
+      <div class="bar-group bar-helpers">
+        <button id="undo-button" class="button bar-button outline" aria-label="Undo">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 4 9l5 5"/><path d="M4 9h10a5 5 0 0 1 0 10h-4"/></svg>
+          <span class="label">Undo</span>
+        </button>
+        <button id="redo-button" class="button bar-button outline" aria-label="Redo">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5-5 5"/><path d="M20 9H10a5 5 0 0 0 0 10h4"/></svg>
+          <span class="label">Redo</span>
+        </button>
+      </div>
+    </header>
+
     <!-- app.js fills the table with slots and cards on every render. -->
     <div id="table" class="table"></div>
-    <div id="message-bar" class="message-bar">Click a card to select it, then click where it should go.</div>
+
+    <!-- Messages float above the bottom of the table for a few seconds. -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </section>
 
   <!-- ===== Win ===== -->
   <section id="win-screen" class="screen" hidden>
     <div class="panel">
       <h2 class="title">You won!</h2>
-      <p class="suit-row">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
+      <p class="suit-row" aria-hidden="true">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
+      <p id="win-summary" class="win-summary"></p>
       <button id="play-again-button" class="button primary">Play Again</button>
       <button id="win-menu-button" class="button">Menu</button>
     </div>

@@ -1,7 +1,8 @@
 /* Klondike Solitaire - the look of the web page.
-   Colours match the PyQt desktop version. Every size on the table is
-   based on ONE value, --card-w (the card width), so the whole table
-   grows and shrinks together, like card_size() in table_view.py. */
+   Colours, fonts and card proportions copy the PyQt desktop version
+   (src/ui.py and src/table_view.py). Every size on the table is based on
+   ONE value, --card-w (the card width), so the whole table grows and
+   shrinks together, like card_size() in table_view.py. */
 
 :root {
   --gold: #c9a54c;
@@ -11,15 +12,33 @@
   --card-edge: #d6c49a;
   --card-red: #b3261e;
   --card-black: #1e1e24;
+  --frame-fill: #f4e7c3;
+  --back-green: #1c5539;
+  --back-pattern: rgba(201, 165, 76, 0.43);
   --bar: rgba(5, 30, 18, 0.78);
+  --error: #ff8a73;
 
-  /* The biggest card that fits both the width and the height:
-     width:  7 cards + 6 gaps of 0.14 cards = 7.84 card widths (+ margins)
-     height: top row + columns need about 6.2 card widths (+ the two bars)
-     110px stops cards getting huge on big monitors. */
-  --card-w: min(calc((100vw - 2rem) / 7.84), calc((100dvh - 7.5rem) / 6.2), 110px);
+  --font-ui: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --font-title: Georgia, "Times New Roman", serif;
+
+  --bar-h: 3.25rem; /* height of the game's top bar */
+  --side: 12px;     /* space left and right of the table */
+
+  /* CARD SIZE: the biggest card that fits both ways.
+     width:  7 cards + 6 gaps of at least 0.1 card + a little spare = 7.7 card widths
+     height: margin 0.12 + top row 1 + gap 0.22 + columns 2.8 + margin 0.06
+             = 4.2 card heights = 4.2 x 1.4 = 5.9 card widths
+     190px only stops huge cards on very big monitors. */
+  --card-w: min(calc((100vw - 2 * var(--side)) / 7.7),
+                calc((100dvh - var(--bar-h)) / 5.9),
+                190px);
   --card-h: calc(var(--card-w) * 1.4);
-  --gap: calc(var(--card-w) * 0.14);
+
+  /* COLUMN GAP: share the spare width between the 6 gaps, but keep each
+     gap between 0.1 and 0.5 card widths (like the desktop's spread). */
+  --gap: clamp(calc(var(--card-w) * 0.1),
+               calc((100vw - 2 * var(--side) - 7 * var(--card-w)) / 6),
+               calc(var(--card-w) * 0.5));
 }
 
 * {
@@ -35,7 +54,7 @@ body {
 body {
   background: radial-gradient(circle at 50% 35%, #217049, #0c3622) fixed;
   color: var(--cream);
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ui);
 }
 
 /* The "hidden" attribute must win over "display: flex" below. */
@@ -43,9 +62,16 @@ body {
   display: none !important;
 }
 
-/* ===== Screens and panels ===== */
+/* Keyboard users see a gold ring on the focused button. */
+:focus-visible {
+  outline: 2px solid var(--gold-light);
+  outline-offset: 2px;
+}
+
+/* ===== Screens and gold panels ===== */
 
 .screen {
+  position: relative;
   min-height: 100dvh;
   display: flex;
   align-items: center;
@@ -53,31 +79,74 @@ body {
   padding: 1rem;
 }
 
+/* The dark panel with a double gold border (paint_gold_panel in ui.py). */
 .panel {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.9rem;
-  max-width: 640px;
-  padding: 2.5rem 3rem;
+  max-width: 760px; /* wide enough for the title on one line */
+  padding: 2.75rem clamp(1.5rem, 7vw, 5rem) 3rem;
   background: rgba(5, 30, 18, 0.47);
   border: 2px solid var(--gold);
   border-radius: 18px;
   outline: 1px solid rgba(201, 165, 76, 0.47); /* the inner gold line */
-  outline-offset: -10px;
+  outline-offset: -11px;
   text-align: center;
 }
+
+/* Gold diamonds on the panel's corners and in the middle of the top and
+   bottom edges. app.js adds six of these to every panel. */
+.panel-diamond {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  background: var(--gold);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.panel-diamond.top-left { top: 0; left: 0; }
+.panel-diamond.top-middle { top: 0; left: 50%; }
+.panel-diamond.top-right { top: 0; left: 100%; }
+.panel-diamond.bottom-left { top: 100%; left: 0; }
+.panel-diamond.bottom-middle { top: 100%; left: 50%; }
+.panel-diamond.bottom-right { top: 100%; left: 100%; }
+
+/* Four huge, very faint suits, partly outside the menu's corners. */
+.corner-suits {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.corner-suit {
+  position: absolute;
+  width: 42vh;
+  height: 42vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(227, 196, 109, 0.09);
+  font: 42vh/1 var(--font-ui);
+}
+
+.corner-suit.top-left { top: -8.4vh; left: -10.5vh; }
+.corner-suit.top-right { top: -8.4vh; right: -10.5vh; }
+.corner-suit.bottom-left { bottom: -8.4vh; left: -10.5vh; }
+.corner-suit.bottom-right { bottom: -8.4vh; right: -10.5vh; }
 
 .title {
   margin: 0;
   color: var(--gold-light);
-  font: bold clamp(2rem, 7vw, 3.6rem) Georgia, serif;
+  font: bold clamp(2rem, 7vw, 3.6rem) var(--font-title);
 }
 
 .page-title {
   margin: 0;
   color: var(--gold-light);
-  font: bold clamp(1.6rem, 5vw, 2.4rem) Georgia, serif;
+  font: bold clamp(1.6rem, 5vw, 2.4rem) var(--font-title);
 }
 
 .suit-row {
@@ -87,8 +156,23 @@ body {
   letter-spacing: 0.5em;
 }
 
+.menu-buttons,
+.confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.confirm p {
+  max-width: 300px;
+  margin: 0 0 0.25rem;
+  font-size: 1.1rem;
+  line-height: 1.4;
+}
+
 .text-panel {
-  max-width: 720px;
+  max-width: 760px;
   max-height: calc(100dvh - 2rem);
   overflow-y: auto;
   line-height: 1.5;
@@ -99,14 +183,49 @@ body {
   margin: 0;
 }
 
+.text-panel .button {
+  align-self: center;
+}
+
+.win-summary {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+/* ===== Loading line ===== */
+
 .load-status {
-  margin: 0;
+  max-width: 320px;
+  margin: 0.5rem 0 0;
   color: #b9cdbf;
   font-size: 0.95rem;
+  line-height: 1.4;
 }
 
 .load-status.error {
-  color: #ff8a73;
+  color: var(--error);
+}
+
+/* Four suits that glow one after another while Python loads. */
+.loading-suits {
+  display: block;
+  margin-bottom: 0.3rem;
+  color: var(--gold);
+  font-size: 1.3rem;
+  letter-spacing: 0.4em;
+}
+
+.loading-suits span {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.loading-suits span:nth-child(2) { animation-delay: 0.15s; }
+.loading-suits span:nth-child(3) { animation-delay: 0.3s; }
+.loading-suits span:nth-child(4) { animation-delay: 0.45s; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
 }
 
 /* ===== Buttons ===== */
@@ -119,13 +238,17 @@ body {
   background: #16492f;
   color: var(--cream);
   font: inherit;
-  font-size: 1.1rem;
+  font-size: 1.15rem;
   cursor: pointer;
   touch-action: manipulation; /* quick taps on buttons must not zoom on phones */
 }
 
-.button:hover {
+.button:hover:enabled {
   background: #1f5f3e;
+}
+
+.button:active:enabled {
+  background: #0f3523;
 }
 
 .button:disabled {
@@ -133,6 +256,7 @@ body {
   opacity: 0.6;
 }
 
+/* Gold filled: the main action (Resume, New Game, Play Again) */
 .button.primary {
   background: #d4af4f;
   border-color: #e8cc7a;
@@ -144,34 +268,8 @@ body {
   background: #e2c062;
 }
 
-/* The smaller buttons in the game's top bar */
-.button.small {
-  min-width: 0;
-  padding: 0.45rem 1.1rem;
-  border-radius: 8px;
-  font-size: 1rem;
-}
-
-.button.outline {
-  background: transparent;
-  border: 1.5px solid var(--cream);
-}
-
-.button.outline:hover:enabled {
-  background: rgba(243, 234, 210, 0.12);
-}
-
-.button.subtle {
-  background: rgba(0, 0, 0, 0.27);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #b9cdbf;
-}
-
-.button.small:disabled {
-  background: transparent;
-  border-color: #3f5548;
-  color: #5f7466;
-  opacity: 1;
+.button.primary:active:enabled {
+  background: #b8953d;
 }
 
 /* ===== Game screen ===== */
@@ -181,37 +279,130 @@ body {
   flex-direction: column;
   align-items: stretch;
   padding: 0;
+  overflow: hidden;
 }
 
+/* The top bar: four groups in a row. */
 .top-bar {
+  position: relative;
+  z-index: 10; /* the phone drop-down must lie above the cards */
+  flex-shrink: 0;
+  height: var(--bar-h);
   display: flex;
+  align-items: center;
   gap: 0.6rem;
-  padding: 0.5rem 1rem;
+  padding: 0 1rem;
   background: var(--bar);
 }
 
-.spacer {
+.bar-group {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* The stats group takes the free space in the middle and centres its contents. */
+.bar-stats {
   flex: 1;
+  justify-content: center;
 }
 
-.message-bar {
-  min-height: 2.8rem;
-  padding: 0.7rem 1.25rem;
-  background: var(--bar);
+.bar-button {
+  min-width: 0;
+  height: calc(var(--bar-h) - 0.9rem);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 1.1rem;
+  border-radius: 8px;
+  font-size: 1rem;
 }
 
-.message-bar.error {
-  color: #ff8a73;
+.bar-button svg {
+  width: 1.2em;
+  height: 1.2em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-/* The table: a top row (stock, waste, foundations) and the seven columns. */
+/* Undo and Redo: cream outline, a matching pair */
+.button.outline {
+  background: transparent;
+  border: 1.5px solid var(--cream);
+}
+
+.button.outline:hover:enabled {
+  background: rgba(243, 234, 210, 0.12);
+}
+
+/* Menu: dark and subtle - navigation */
+.button.subtle {
+  background: rgba(0, 0, 0, 0.27);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #b9cdbf;
+}
+
+.button.subtle:hover:enabled {
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--cream);
+}
+
+/* Any disabled bar button: clearly greyed out */
+.bar-button:disabled {
+  background: transparent;
+  border-color: #3f5548;
+  color: #5f7466;
+  opacity: 1;
+}
+
+/* Items that exist only in the phone drop-down */
+.dropdown-only {
+  display: none;
+}
+
+/* ===== The toast (floating message) ===== */
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 2000;
+  max-width: min(92vw, 640px);
+  padding: 0.6rem 1.2rem;
+  border: 1px solid rgba(201, 165, 76, 0.6);
+  border-radius: 999px;
+  background: rgba(5, 30, 18, 0.92);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  color: var(--cream);
+  text-align: center;
+  opacity: 0;
+  transform: translate(-50%, 0.5rem);
+  transition: opacity 0.25s, transform 0.25s;
+  pointer-events: none; /* never in the way of a click or a drag */
+}
+
+.toast.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.toast.error {
+  border-color: rgba(255, 138, 115, 0.6);
+  color: var(--error);
+}
+
+/* ===== The table ===== */
+
 .table {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: calc(var(--card-h) * 0.25);
-  padding: calc(var(--card-h) * 0.15) 1rem calc(var(--card-h) * 0.08);
+  gap: calc(var(--card-h) * 0.22);
+  padding: calc(var(--card-h) * 0.12) var(--side) calc(var(--card-h) * 0.06);
   -webkit-tap-highlight-color: transparent;
   user-select: none;
   /* Quick taps on the felt (to deselect) must not zoom the page on phones. */
@@ -251,7 +442,7 @@ body {
 }
 
 .pile.column {
-  height: auto; /* a column is as tall as the row, so clicks below the cards count too */
+  height: auto; /* a column is as tall as the row, so drops below the cards count too */
 }
 
 /* The faint outline of an empty place (always card-sized, also in tall columns). */
@@ -267,6 +458,7 @@ body {
   background: rgba(0, 0, 0, 0.12);
 }
 
+/* The faint "A" on an empty foundation */
 .slot-mark {
   position: absolute;
   top: 0;
@@ -277,10 +469,39 @@ body {
   align-items: center;
   justify-content: center;
   color: rgba(255, 255, 255, 0.22);
-  font: calc(var(--card-w) * 0.4) Georgia, serif;
+  font: calc(var(--card-w) * 0.4) / 1 var(--font-ui);
 }
 
-/* ===== Cards ===== */
+/* Empty stock: a faint ring means "click to turn the waste over". */
+.stock-ring {
+  position: absolute;
+  top: calc(var(--card-h) / 2);
+  left: 50%;
+  width: calc(var(--card-w) * 0.36);
+  height: calc(var(--card-w) * 0.36);
+  border: calc(var(--card-w) * 0.04) solid rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* How many cards are left in the stock: a gold circle, bottom right. */
+.badge {
+  position: absolute;
+  right: calc(var(--card-w) * 0.075);
+  bottom: calc(var(--card-w) * 0.075);
+  width: calc(var(--card-w) * 0.3);
+  height: calc(var(--card-w) * 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--gold);
+  color: var(--card-black);
+  font: bold calc(var(--card-w) * 0.15) / 1 var(--font-ui);
+  pointer-events: none;
+}
+
+/* ===== Cards (draw_card_face / draw_card_back in table_view.py) ===== */
 
 .card {
   position: absolute;
@@ -291,8 +512,9 @@ body {
   border: 1px solid var(--card-edge);
   border-radius: calc(var(--card-w) * 0.08);
   background: var(--card-cream);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  font-family: Georgia, serif;
+  /* The desktop's shadow: the same shape, moved down by 2% of the height. */
+  box-shadow: 0 calc(var(--card-h) * 0.02) 0 rgba(0, 0, 0, 0.27);
+  font-family: var(--font-ui);
   user-select: none;
   /* A touch on a card is ours (for dragging and double-tapping): the
      browser must not scroll, zoom or open a long-press menu. */
@@ -300,9 +522,23 @@ body {
   -webkit-touch-callout: none;
 }
 
+.card.red {
+  color: var(--card-red);
+}
+
+.card.black {
+  color: var(--card-black);
+}
+
 /* Face-up cards can be grabbed. */
 .card:not(.back) {
   cursor: grab;
+}
+
+/* The selected card (and the cards on top of it): a 3px gold outline. */
+.card.selected {
+  outline: 3px solid var(--gold);
+  outline-offset: 0.5px;
 }
 
 /* Cards being dragged float above everything. pointer-events: none lets
@@ -319,113 +555,279 @@ body {
   touch-action: manipulation;
 }
 
-.card.red {
-  color: var(--card-red);
-}
-
-.card.black {
-  color: var(--card-black);
-}
-
-/* Card back: green with a gold criss-cross pattern and a gold frame. */
+/* --- Card back: green, with a gold lattice inside a gold frame --- */
 .card.back {
-  border-color: #0c3622;
-  background:
-    repeating-linear-gradient(45deg, rgba(201, 165, 76, 0.43) 0 1.5px, transparent 1.5px 6px),
-    repeating-linear-gradient(-45deg, rgba(201, 165, 76, 0.43) 0 1.5px, transparent 1.5px 6px),
-    #1c5539;
-  box-shadow:
-    inset 0 0 0 calc(var(--card-w) * 0.05) #1c5539,
-    inset 0 0 0 calc(var(--card-w) * 0.07) var(--gold),
-    0 1px 3px rgba(0, 0, 0, 0.3);
+  background: var(--back-green);
 }
 
-/* Rank and suit in the corners, e.g. "10♥". The top one must fit in the
-   visible strip of a covered card. */
+.card.back::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--card-w) * 0.08);
+  border: max(1px, calc(var(--card-w) * 0.015)) solid var(--gold);
+  border-radius: calc(var(--card-w) * 0.048);
+  /* Two sets of thin diagonal gold lines make the lattice. The 0.085 card
+     widths between lines = the desktop's 0.12 step, measured across the line. */
+  background:
+    repeating-linear-gradient(45deg, var(--back-pattern) 0 1px, transparent 1px calc(var(--card-w) * 0.085)),
+    repeating-linear-gradient(-45deg, var(--back-pattern) 0 1px, transparent 1px calc(var(--card-w) * 0.085));
+}
+
+/* --- Corners: rank and suit, e.g. "7♥". The bottom one is upside down. --- */
 .corner {
   position: absolute;
-  font-size: calc(var(--card-w) * 0.24);
-  font-weight: bold;
-  line-height: 1;
-  letter-spacing: -0.03em;
+  font-size: max(9px, calc(var(--card-w) * 0.17));
+  font-weight: 600;
+  line-height: 1.15;
   white-space: nowrap;
 }
 
 .corner.top {
-  top: calc(var(--card-w) * 0.06);
+  top: calc(var(--card-h) * 0.01);
   left: calc(var(--card-w) * 0.07);
 }
 
 .corner.bottom {
   right: calc(var(--card-w) * 0.07);
-  bottom: calc(var(--card-w) * 0.06);
+  bottom: calc(var(--card-h) * 0.01);
   transform: rotate(180deg);
 }
 
-/* The big symbol in the middle of the card. */
-.centre {
+/* --- Pips on number cards 2-10 ---
+   app.js sets left/top to the PIP_LAYOUTS fractions as percentages of the
+   card (0.32 -> 32%). translate(-50%, -50%) puts the CENTRE of the symbol
+   on that point. Pips in the bottom half are also turned upside down. */
+.pip {
+  position: absolute;
+  font-size: calc(var(--card-w) * 0.17);
+  line-height: 1;
+  transform: translate(-50%, -50%);
+}
+
+.pip.flipped {
+  transform: translate(-50%, -50%) rotate(180deg);
+}
+
+/* --- Ace: one large symbol in the middle --- */
+.ace-pip {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(var(--card-w) * 0.5);
+  font-size: calc(var(--card-w) * 0.6);
+  line-height: 1;
 }
 
-.centre.ace {
-  font-size: calc(var(--card-w) * 0.72);
+/* One big symbol that replaces the pips on compact cards (hidden normally). */
+.compact-pip {
+  display: none;
 }
 
-/* J, Q and K: the letter in a gold frame. */
-.centre.face {
-  inset: 24% 20%;
-  border: calc(var(--card-w) * 0.025) solid var(--gold);
-  border-radius: calc(var(--card-w) * 0.05);
-  background: #f4e7c3;
-  font-size: calc(var(--card-w) * 0.42);
-  font-weight: bold;
-}
-
-/* The selected card (and the cards on top of it) get a gold outline. */
-.card.selected {
-  box-shadow:
-    0 0 0 max(2px, calc(var(--card-w) * 0.035)) var(--gold-light),
-    0 2px 6px rgba(0, 0, 0, 0.4);
-}
-
-/* How many cards are left in the stock. */
-.badge {
+/* --- J, Q, K: a gold double frame with corner diamonds, a big letter and the suit --- */
+.face-frame {
   position: absolute;
-  bottom: calc(var(--card-w) * 0.08);
-  left: 50%;
-  transform: translateX(-50%);
-  min-width: calc(var(--card-w) * 0.32);
-  padding: calc(var(--card-w) * 0.02) calc(var(--card-w) * 0.08);
-  border-radius: 999px;
-  background: var(--gold);
-  color: var(--card-black);
-  font-size: calc(var(--card-w) * 0.2);
-  font-weight: bold;
-  text-align: center;
+  inset: 20%; /* 20% of the width at the sides, 20% of the height at top and bottom */
+  border: max(1.5px, calc(var(--card-w) * 0.025)) solid var(--gold);
+  border-radius: calc(var(--card-w) * 0.05);
+  background: var(--frame-fill);
 }
 
-/* ===== Small screens (phones) ===== */
+.face-frame::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--card-w) * 0.03);
+  border: 1px solid var(--gold);
+  border-radius: calc(var(--card-w) * 0.04);
+}
 
-@media (max-width: 600px) {
-  .panel {
-    padding: 1.75rem 1.25rem;
+.frame-diamond {
+  position: absolute;
+  width: calc(var(--card-w) * 0.064);
+  height: calc(var(--card-w) * 0.064);
+  background: var(--gold);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.frame-diamond.top-left { top: 0; left: 0; }
+.frame-diamond.top-right { top: 0; left: 100%; }
+.frame-diamond.bottom-left { top: 100%; left: 0; }
+.frame-diamond.bottom-right { top: 100%; left: 100%; }
+
+.face-letter {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 68%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: bold calc(var(--card-w) * 0.42) / 1 var(--font-title);
+}
+
+.face-suit {
+  position: absolute;
+  top: 60%;
+  left: 0;
+  width: 100%;
+  height: 32%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--card-w) * 0.16);
+  line-height: 1;
+}
+
+/* ===== Compact cards (phones) =====
+   app.js adds the "compact" class to the table when cards are narrower
+   than 70px. Tiny pips would be unreadable, so instead: a big rank in the
+   corner, one big symbol in the middle, a simpler face-card frame. */
+
+.table.compact .corner {
+  top: calc(var(--card-w) * 0.03);
+  left: calc(var(--card-w) * 0.06);
+  font-size: calc(var(--card-w) * 0.36);
+  font-weight: bold;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.table.compact .corner .suit {
+  font-size: 0.75em;
+}
+
+.table.compact .corner.bottom,
+.table.compact .pip,
+.table.compact .frame-diamond,
+.table.compact .face-suit,
+.table.compact .face-frame::before {
+  display: none;
+}
+
+.table.compact .compact-pip,
+.table.compact .ace-pip {
+  position: absolute;
+  top: 38%;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--card-w) * 0.55);
+  line-height: 1;
+}
+
+.table.compact .face-frame {
+  inset: 42% 14% 8%;
+}
+
+.table.compact .face-letter {
+  height: 100%;
+  font-size: calc(var(--card-w) * 0.4);
+}
+
+.table.compact .badge {
+  width: calc(var(--card-w) * 0.44);
+  height: calc(var(--card-w) * 0.44);
+  font-size: calc(var(--card-w) * 0.24);
+}
+
+/* ===== Narrow screens (phones in portrait, small windows) =====
+   The top bar shows icons only, and the game actions become a drop-down
+   list under the menu button. */
+
+@media (max-width: 700px) {
+  :root {
+    --bar-h: 2.9rem;
   }
 
   .top-bar {
-    padding: 0.4rem 0.6rem;
+    padding: 0 0.5rem;
+    gap: 0.4rem;
   }
 
-  .message-bar {
-    padding: 0.6rem 0.8rem;
+  .bar-button {
+    padding: 0 0.75rem;
+  }
+
+  .bar-button .label {
+    display: none;
+  }
+
+  .bar-actions {
+    position: absolute;
+    top: calc(var(--bar-h) - 0.2rem);
+    left: 0.5rem;
+    display: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+    min-width: 200px;
+    padding: 0.6rem;
+    border: 1px solid var(--gold);
+    border-radius: 12px;
+    background: rgba(5, 30, 18, 0.96);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
+
+  .bar-actions.open {
+    display: flex;
+  }
+
+  .bar-actions .bar-button {
+    justify-content: flex-start;
+    height: 2.6rem;
+  }
+
+  .dropdown-only {
+    display: inline-flex;
+  }
+
+  .panel {
+    padding: 2rem 1.25rem 2.25rem;
+  }
+}
+
+/* Short screens (phones in landscape): a slimmer bar and panels that fit. */
+@media (max-height: 500px) {
+  :root {
+    --bar-h: 2.6rem;
+  }
+
+  .panel {
+    gap: 0.6rem;
+    padding: 1.25rem 2rem 1.5rem;
+  }
+
+  .title {
+    font-size: 2rem;
+  }
+
+  .suit-row {
+    margin-bottom: 0.25rem;
+  }
+
+  .button {
+    padding: 0.55rem;
+  }
+
+  .toast {
+    bottom: 0.5rem;
+    padding: 0.4rem 1rem;
     font-size: 0.9rem;
   }
+}
 
-  .corner.bottom {
-    display: none; /* too small to read; the top corner is enough */
+/* People who ask their system for less motion get no fades or pulsing. */
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    transition: none;
+  }
+
+  .loading-suits span {
+    animation: none;
+    opacity: 1;
   }
 }
