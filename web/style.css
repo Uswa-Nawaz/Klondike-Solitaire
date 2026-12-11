@@ -121,6 +121,7 @@ body {
   font: inherit;
   font-size: 1.1rem;
   cursor: pointer;
+  touch-action: manipulation; /* quick taps on buttons must not zoom on phones */
 }
 
 .button:hover {
@@ -212,6 +213,15 @@ body {
   gap: calc(var(--card-h) * 0.25);
   padding: calc(var(--card-h) * 0.15) 1rem calc(var(--card-h) * 0.08);
   -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  /* Quick taps on the felt (to deselect) must not zoom the page on phones. */
+  touch-action: manipulation;
+}
+
+/* While cards are being dragged, show the "grabbing hand" everywhere on the table. */
+.table.is-dragging,
+.table.is-dragging * {
+  cursor: grabbing;
 }
 
 .top-row,
@@ -284,6 +294,29 @@ body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
   font-family: Georgia, serif;
   user-select: none;
+  /* A touch on a card is ours (for dragging and double-tapping): the
+     browser must not scroll, zoom or open a long-press menu. */
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+/* Face-up cards can be grabbed. */
+.card:not(.back) {
+  cursor: grab;
+}
+
+/* Cards being dragged float above everything. pointer-events: none lets
+   the pointer "see through" them to the table underneath. */
+.card.dragging {
+  z-index: 1000;
+  pointer-events: none;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* The stock is only tapped (never dragged): quick taps must not zoom. */
+.pile.stock,
+.pile.stock .card {
+  touch-action: manipulation;
 }
 
 .card.red {

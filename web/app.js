@@ -4,9 +4,11 @@
 // It does three things:
 //   1. Load Python (Pyodide) and the engine files into the browser.
 //   2. Draw the table from bridge.get_state() (the render function).
-//   3. Turn clicks into bridge calls, then draw the table again.
-// The only thing it remembers is which card is selected (display only,
-// just like selected_card_id in the desktop version's table_view.py).
+//   3. Turn taps, drags and double-taps into bridge calls, then draw the
+//      table again.
+// The only things it remembers are display-only: which card is selected
+// (like selected_card_id in the desktop version's table_view.py) and,
+// while a finger or mouse button is down, the press or drag in progress.
 
 // ---------------------------------------------------------------------
 // Settings
@@ -35,8 +37,16 @@ const FACE_DOWN_GAP = 0.11;
 const FACE_UP_GAP = 0.23;
 const WASTE_FAN_GAP = 0.28; // Draw 3 sideways overlap (part of the card width)
 
-const HINT = "Click a card to select it, then click where it should go.";
+const HINT = "Drag a card, or click it and then click where it should go. Double-click sends a card to a foundation.";
 const MESSAGE_DURATION_MS = 3000;
+
+// A press becomes a drag only after the pointer moves this far (pixels).
+// Fingers wobble more than mice, so touch gets a bigger allowance.
+const DRAG_THRESHOLD_MOUSE = 6;
+const DRAG_THRESHOLD_TOUCH = 10;
+
+// Tapping the selected card again within this time sends it to a foundation.
+const DOUBLE_TAP_MS = 350;
 
 // ---------------------------------------------------------------------
 // Page elements and the small amount of page state
@@ -50,7 +60,9 @@ const undoButton = document.getElementById("undo-button");
 const redoButton = document.getElementById("redo-button");
 
 let bridge = null;      // the Python bridge module, once Pyodide has loaded it
-let selected = null;    // the selected card: { cardId: "7H", pile: "tableau_2" }, or null
+let selected = null;    // the selected card: { cardId: "7H", pile: "tableau_2", time: ... }, or null
+let press = null;       // the mouse button / finger that is down right now, or null
+let drag = null;        // the cards being dragged right now, or null
 let messageTimer = null;
 
 // =====================================================================
@@ -289,15 +301,178 @@ function makeElement(tag, className, text) {
 }
 
 // =====================================================================
-// 3. Clicks
+// 3. Pointer input: one press is either a TAP or a DRAG
+// =====================================================================
+//
+// Pointer Events work the same for a mouse, a finger and a pen.
+// Every press goes through these steps (a small "state machine"):
+//
+//   pointerdown  -> remember the press (nothing changes on screen yet)
+//   pointermove  -> moved further than the threshold?  start a DRAG
+//                   already dragging?                   cards follow the pointer
+//   pointerup    -> no drag happened?  it was a TAP  (click logic below)
+//                   dragging?          DROP the cards (overlap logic below)
+//   pointercancel / lostpointercapture -> give up: redraw the real state
+
+function handlePointerDown(event) {
+  // Only the first finger, and only the left mouse button.
+  if (press !== null || !event.isPrimary || event.button !== 0) {
+    return;
+  }
+  press = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    threshold: event.pointerType === "mouse" ? DRAG_THRESHOLD_MOUSE : DRAG_THRESHOLD_TOUCH,
+    target: event.target.closest("[data-pile]"), // card or pile pressed (null = felt)
+    moved: false,
+  };
+  // "Capture" the pointer: we keep getting its events even if it leaves
+  // the table or the window, so we always see where it is released.
+  table.setPointerCapture(event.pointerId);
+}
+
+function handlePointerMove(event) {
+  if (press === null || event.pointerId !== press.pointerId) {
+    return;
+  }
+  const dx = event.clientX - press.startX;
+  const dy = event.clientY - press.startY;
+
+  if (!press.moved) {
+    if (Math.hypot(dx, dy) < press.threshold) {
+      return; // a small wobble: this can still be a tap
+    }
+    press.moved = true; // from now on this press is not a tap
+    drag = startDrag(press.target);
+  }
+
+  if (drag !== null) {
+    // Move the dragged cards by the same distance as the pointer.
+    // This only changes where they are DRAWN; the game is not touched.
+    for (const element of drag.cards) {
+      element.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+  }
+}
+
+function handlePointerUp(event) {
+  if (press === null || event.pointerId !== press.pointerId) {
+    return;
+  }
+  const finished = press;
+  const finishedDrag = drag;
+  press = null;
+  drag = null;
+
+  if (finishedDrag !== null) {
+    dropCards(finishedDrag);
+  } else if (!finished.moved) {
+    handleTap(finished.target);
+  }
+  // A press that moved but could not drag (felt, face-down card) does nothing.
+}
+
+// The browser took the pointer away (phone notification, system gesture,
+// window resized ...). Drop nothing; redraw so the cards are back in place.
+function cancelPress() {
+  const wasDragging = drag !== null;
+  press = null;
+  drag = null;
+  if (wasDragging) {
+    table.classList.remove("is-dragging");
+    render();
+  }
+}
+
+// =====================================================================
+// 4. Dragging
 // =====================================================================
 
-// One listener for the whole table ("event delegation"): closest() walks
-// up from the clicked element to the nearest card or pile with data-pile.
-// The same logic as handle_click() in table_view.py.
-function handleTableClick(event) {
-  const target = event.target.closest("[data-pile]");
+// Start dragging the pressed card and every card on top of it.
+// Returns { cardId, pile, lead, cards }, or null if this card can't be dragged.
+function startDrag(target) {
+  if (target === null || !target.classList.contains("card") || target.dataset.pile === "stock") {
+    return null; // felt, an empty slot or the stock: nothing to drag
+  }
+  const cardId = target.dataset.cardId || null; // null for face-down cards
+  if (cardId === null || callBridge(() => bridge.can_pick_up(cardId)) !== true) {
+    showMessage("That card can't be picked up", true);
+    return null;
+  }
 
+  // In a pile, card elements are in order from bottom to top, so the
+  // pressed card and every element after it are exactly the run that moves.
+  const pileCards = Array.from(target.parentElement.querySelectorAll(".card"));
+  const cards = pileCards.slice(pileCards.indexOf(target));
+
+  // A drag replaces any click selection.
+  selected = null;
+  for (const element of table.querySelectorAll(".card.selected")) {
+    element.classList.remove("selected");
+  }
+  for (const element of cards) {
+    element.classList.add("dragging");
+  }
+  table.classList.add("is-dragging");
+  return { cardId: cardId, pile: target.dataset.pile, lead: target, cards: cards };
+}
+
+// The cards were released: ask the game to move them to the best pile.
+function dropCards(finishedDrag) {
+  table.classList.remove("is-dragging");
+  const destination = findDropPile(finishedDrag.lead, finishedDrag.pile);
+  if (destination !== null) {
+    const result = callBridge(() => JSON.parse(bridge.try_move(finishedDrag.cardId, destination)));
+    if (result !== null && !result.ok) {
+      showMessage(result.message, true);
+    }
+  }
+  // Always redraw from the game's state. After a refused move (or no
+  // destination) the cards simply appear back where they were.
+  render();
+}
+
+// Which pile is the dragged card over? The pile whose rectangle overlaps
+// the dragged LEAD card's rectangle the most. This is only a guess about
+// what the player meant; the engine still decides whether the move is legal.
+// Returns a pile name, or null (no overlap, or back over its own pile).
+function findDropPile(leadCard, sourcePile) {
+  const cardBox = leadCard.getBoundingClientRect(); // where it is drawn now, after the drag
+  let bestPile = null;
+  let bestArea = 0;
+  for (const pile of table.querySelectorAll(".pile")) {
+    const area = overlapArea(cardBox, pile.getBoundingClientRect());
+    if (area > bestArea) {
+      bestArea = area;
+      bestPile = pile.dataset.pile;
+    }
+  }
+  if (bestPile === sourcePile) {
+    return null; // dropped back where it came from: cancel quietly
+  }
+  return bestPile;
+}
+
+// Area (in square pixels) shared by two rectangles, or 0 if they don't touch.
+// The shared part is itself a rectangle: from the larger of the two left
+// edges to the smaller of the two right edges, and the same for top/bottom.
+function overlapArea(a, b) {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) {
+    return 0;
+  }
+  return width * height;
+}
+
+// =====================================================================
+// 5. Taps (the same logic as handle_click() in table_view.py)
+// =====================================================================
+
+// 'target' is the card or pile that was tapped (closest element with
+// data-pile), or null for bare felt.
+function handleTap(target) {
   if (target === null) {
     selected = null; // bare felt: deselect
   } else {
@@ -323,7 +498,7 @@ function trySelect(isCard, cardId, pile) {
     return; // an empty slot: nothing to pick up
   }
   if (cardId !== null && callBridge(() => bridge.can_pick_up(cardId)) === true) {
-    selected = { cardId: cardId, pile: pile };
+    selected = { cardId: cardId, pile: pile, time: performance.now() };
   } else {
     showMessage("That card can't be picked up", true);
   }
@@ -332,7 +507,14 @@ function trySelect(isCard, cardId, pile) {
 // A card is selected: ask the game to move it to the clicked pile.
 function tryMove(isCard, cardId, pile) {
   if (isCard && cardId !== null && cardId === selected.cardId) {
-    selected = null; // clicked again: deselect
+    // The selected card was tapped again.
+    //   quickly (a double-click / double-tap): send it to a foundation
+    //   slowly: just deselect, as before
+    const isDouble = performance.now() - selected.time <= DOUBLE_TAP_MS;
+    selected = null;
+    if (isDouble) {
+      sendToFoundation(cardId);
+    }
     return;
   }
   if (pile === selected.pile) {
@@ -345,6 +527,14 @@ function tryMove(isCard, cardId, pile) {
   const cardToMove = selected.cardId;
   selected = null;
   const result = callBridge(() => JSON.parse(bridge.try_move(cardToMove, pile)));
+  if (result !== null && !result.ok) {
+    showMessage(result.message, true);
+  }
+}
+
+// Double-click / double-tap: the ENGINE chooses the foundation and checks the rules.
+function sendToFoundation(cardId) {
+  const result = callBridge(() => JSON.parse(bridge.move_to_foundation(cardId)));
   if (result !== null && !result.ok) {
     showMessage(result.message, true);
   }
@@ -396,7 +586,12 @@ function undoOrRedo(action) {
   render();
 }
 
-table.addEventListener("click", handleTableClick);
+// One set of listeners for the whole table ("event delegation").
+table.addEventListener("pointerdown", handlePointerDown);
+table.addEventListener("pointermove", handlePointerMove);
+table.addEventListener("pointerup", handlePointerUp);
+table.addEventListener("pointercancel", cancelPress);
+table.addEventListener("lostpointercapture", cancelPress); // after pointerup, press is already null
 playButton.addEventListener("click", play);
 document.getElementById("instructions-button").addEventListener("click", () => showScreen("instructions"));
 document.getElementById("back-button").addEventListener("click", () => showScreen("menu"));
@@ -407,7 +602,9 @@ undoButton.addEventListener("click", () => undoOrRedo(() => bridge.undo()));
 redoButton.addEventListener("click", () => undoOrRedo(() => bridge.redo()));
 
 // When the window changes size (or a phone is rotated), lay the table out again.
+// A drag in progress is cancelled first: render() replaces the dragged elements.
 window.addEventListener("resize", () => {
+  cancelPress();
   if (!document.getElementById("game-screen").hidden) {
     render();
   }

@@ -210,6 +210,28 @@ class ActionTests(BridgeTestCase):
         self.assertEqual(current["stock_count"], 24)
         self.assertEqual(current["waste"], [])
 
+    def test_move_to_foundation_works_and_updates_the_state(self):
+        clear_table()
+        place("tableau_0", 5, "spades", face_up=False)
+        place("tableau_0", 1, "hearts")
+        self.assertEqual(json.loads(bridge.move_to_foundation("AH")),
+                         {"ok": True, "message": ""})
+        current = state()
+        self.assertEqual([card["id"] for card in current["foundations"][0]], ["AH"])
+        self.assertEqual(current["tableau"][0][0]["id"], "5S")   # turned face up
+        self.assertEqual(current["moves"], 1)
+        self.assertTrue(bridge.undo())
+        self.assertEqual(state()["foundations"][0], [])
+
+    def test_move_to_foundation_refusal_changes_nothing(self):
+        clear_table()
+        place("tableau_0", 3, "hearts")
+        before = bridge.get_state()
+        result = json.loads(bridge.move_to_foundation("3H"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["message"], "That card can't go to a foundation yet")
+        self.assertEqual(bridge.get_state(), before)
+
     def test_last_card_to_a_foundation_wins(self):
         clear_table()
         for number, suit in enumerate(SUITS):
@@ -257,6 +279,16 @@ class InvalidInputTests(BridgeTestCase):
         self.assert_refused(None, "tableau_0")
         self.assert_refused("AH", None)
         self.assert_refused(5, "tableau_0")
+
+    def test_move_to_foundation_with_bad_input_is_refused(self):
+        face_down = self.find_face_down_tableau_card_id()
+        for bad_id in ["ZZ", None, 5, face_down]:
+            with self.subTest(card_id=bad_id):
+                before = bridge.get_state()
+                result = json.loads(bridge.move_to_foundation(bad_id))   # must not raise
+                self.assertFalse(result["ok"])
+                self.assertNotEqual(result["message"], "")
+                self.assertEqual(bridge.get_state(), before)
 
     def test_can_pick_up_with_bad_ids_returns_false(self):
         self.assertIs(bridge.can_pick_up("ZZ"), False)

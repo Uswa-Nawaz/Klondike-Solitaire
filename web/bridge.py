@@ -63,6 +63,18 @@ def try_move(card_id, destination):
     return _result(moved, reason)
 
 
+def move_to_foundation(card_id):
+    """Double-click shortcut: send a card to a foundation that accepts it.
+
+    The engine chooses the foundation and checks the rules. Returns the same
+    JSON as try_move: {"ok": true/false, "message": "..."}.
+    """
+    if not isinstance(card_id, str):
+        return _result(False, "Unknown card")
+    moved, reason = _game.move_to_foundation(card_id)
+    return _result(moved, reason)
+
+
 def draw():
     """Click on the stock: draw a card, or turn the waste over when the stock is empty."""
     return _game.draw_from_stock()
