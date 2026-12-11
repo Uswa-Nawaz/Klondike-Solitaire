@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Klondike Solitaire</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Only one "screen" is visible at a time; app.js switches between them
+       by adding or removing the "hidden" attribute. -->
+
+  <!-- ===== Start menu ===== -->
+  <section id="menu-screen" class="screen">
+    <div class="panel">
+      <h1 class="title">Klondike Solitaire</h1>
+      <p class="suit-row">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
+      <button id="play-button" class="button primary" disabled>Loading Python…</button>
+      <button id="instructions-button" class="button">Instructions</button>
+      <p id="load-status" class="load-status">Loading the game engine…</p>
+    </div>
+  </section>
+
+  <!-- ===== Instructions ===== -->
+  <section id="instructions-screen" class="screen" hidden>
+    <div class="panel text-panel">
+      <h2 class="page-title">How to Play</h2>
+      <p><b>Goal.</b> Move all 52 cards onto the four foundations (top right):
+        one pile per suit, from Ace up to King.</p>
+      <p><b>Stock and waste.</b> Click the stock (top left) to turn over a card
+        onto the waste. Only the top waste card can be played. When the stock is
+        empty, click it again to turn the waste back over.</p>
+      <p><b>Columns.</b> Build downwards in alternating colours, for example a
+        red 6 on a black 7. You can move a run of face-up cards together. Only a
+        King can go into an empty column. A face-down card turns over when it is
+        uncovered.</p>
+      <p><b>Foundations.</b> Start each one with an Ace, then add the 2, 3 …
+        up to the King of the same suit. A card can also be moved back from a
+        foundation to a column.</p>
+      <p><b>Controls.</b> Click a card to select it (it is outlined in gold), then
+        click the pile where it should go. Click it again to cancel.
+        <b>Undo</b> and <b>Redo</b> take back or repeat moves.
+        <b>Menu</b> returns to the start menu; your game is kept.</p>
+      <button id="back-button" class="button">Back</button>
+    </div>
+  </section>
+
+  <!-- ===== Game ===== -->
+  <section id="game-screen" class="screen game-screen" hidden>
+    <div class="top-bar">
+      <button id="undo-button" class="button small outline">Undo</button>
+      <button id="redo-button" class="button small outline">Redo</button>
+      <span class="spacer"></span>
+      <button id="menu-button" class="button small subtle">Menu</button>
+    </div>
+    <!-- app.js fills the table with slots and cards on every render. -->
+    <div id="table" class="table"></div>
+    <div id="message-bar" class="message-bar">Click a card to select it, then click where it should go.</div>
+  </section>
+
+  <!-- ===== Win ===== -->
+  <section id="win-screen" class="screen" hidden>
+    <div class="panel">
+      <h2 class="title">You won!</h2>
+      <p class="suit-row">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
+      <button id="play-again-button" class="button primary">Play Again</button>
+      <button id="win-menu-button" class="button">Menu</button>
+    </div>
+  </section>
+
+  <!-- Pyodide (Python compiled to WebAssembly), pinned to one exact version. -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

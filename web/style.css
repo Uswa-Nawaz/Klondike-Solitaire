@@ -1,0 +1,398 @@
+/* Klondike Solitaire - the look of the web page.
+   Colours match the PyQt desktop version. Every size on the table is
+   based on ONE value, --card-w (the card width), so the whole table
+   grows and shrinks together, like card_size() in table_view.py. */
+
+:root {
+  --gold: #c9a54c;
+  --gold-light: #e3c46d;
+  --cream: #f3ead2;
+  --card-cream: #fbf5e6;
+  --card-edge: #d6c49a;
+  --card-red: #b3261e;
+  --card-black: #1e1e24;
+  --bar: rgba(5, 30, 18, 0.78);
+
+  /* The biggest card that fits both the width and the height:
+     width:  7 cards + 6 gaps of 0.14 cards = 7.84 card widths (+ margins)
+     height: top row + columns need about 6.2 card widths (+ the two bars)
+     110px stops cards getting huge on big monitors. */
+  --card-w: min(calc((100vw - 2rem) / 7.84), calc((100dvh - 7.5rem) / 6.2), 110px);
+  --card-h: calc(var(--card-w) * 1.4);
+  --gap: calc(var(--card-w) * 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  background: radial-gradient(circle at 50% 35%, #217049, #0c3622) fixed;
+  color: var(--cream);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+/* The "hidden" attribute must win over "display: flex" below. */
+[hidden] {
+  display: none !important;
+}
+
+/* ===== Screens and panels ===== */
+
+.screen {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.9rem;
+  max-width: 640px;
+  padding: 2.5rem 3rem;
+  background: rgba(5, 30, 18, 0.47);
+  border: 2px solid var(--gold);
+  border-radius: 18px;
+  outline: 1px solid rgba(201, 165, 76, 0.47); /* the inner gold line */
+  outline-offset: -10px;
+  text-align: center;
+}
+
+.title {
+  margin: 0;
+  color: var(--gold-light);
+  font: bold clamp(2rem, 7vw, 3.6rem) Georgia, serif;
+}
+
+.page-title {
+  margin: 0;
+  color: var(--gold-light);
+  font: bold clamp(1.6rem, 5vw, 2.4rem) Georgia, serif;
+}
+
+.suit-row {
+  margin: 0 0 1rem;
+  color: var(--gold);
+  font-size: 1.6rem;
+  letter-spacing: 0.5em;
+}
+
+.text-panel {
+  max-width: 720px;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.text-panel p {
+  margin: 0;
+}
+
+.load-status {
+  margin: 0;
+  color: #b9cdbf;
+  font-size: 0.95rem;
+}
+
+.load-status.error {
+  color: #ff8a73;
+}
+
+/* ===== Buttons ===== */
+
+.button {
+  min-width: min(260px, 70vw);
+  padding: 0.75rem;
+  border: 1px solid var(--gold);
+  border-radius: 12px;
+  background: #16492f;
+  color: var(--cream);
+  font: inherit;
+  font-size: 1.1rem;
+  cursor: pointer;
+}
+
+.button:hover {
+  background: #1f5f3e;
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.button.primary {
+  background: #d4af4f;
+  border-color: #e8cc7a;
+  color: #1b1b1b;
+  font-weight: bold;
+}
+
+.button.primary:hover:enabled {
+  background: #e2c062;
+}
+
+/* The smaller buttons in the game's top bar */
+.button.small {
+  min-width: 0;
+  padding: 0.45rem 1.1rem;
+  border-radius: 8px;
+  font-size: 1rem;
+}
+
+.button.outline {
+  background: transparent;
+  border: 1.5px solid var(--cream);
+}
+
+.button.outline:hover:enabled {
+  background: rgba(243, 234, 210, 0.12);
+}
+
+.button.subtle {
+  background: rgba(0, 0, 0, 0.27);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #b9cdbf;
+}
+
+.button.small:disabled {
+  background: transparent;
+  border-color: #3f5548;
+  color: #5f7466;
+  opacity: 1;
+}
+
+/* ===== Game screen ===== */
+
+.game-screen {
+  height: 100dvh;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+}
+
+.top-bar {
+  display: flex;
+  gap: 0.6rem;
+  padding: 0.5rem 1rem;
+  background: var(--bar);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.message-bar {
+  min-height: 2.8rem;
+  padding: 0.7rem 1.25rem;
+  background: var(--bar);
+}
+
+.message-bar.error {
+  color: #ff8a73;
+}
+
+/* The table: a top row (stock, waste, foundations) and the seven columns. */
+.table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--card-h) * 0.25);
+  padding: calc(var(--card-h) * 0.15) 1rem calc(var(--card-h) * 0.08);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.top-row,
+.tableau-row {
+  display: grid;
+  grid-template-columns: repeat(7, var(--card-w));
+  column-gap: var(--gap);
+  justify-content: center;
+}
+
+.top-row {
+  height: var(--card-h);
+}
+
+.tableau-row {
+  flex: 1; /* the columns get all the remaining height */
+  min-height: var(--card-h);
+}
+
+/* A pile. Cards inside it are placed with position: absolute. */
+.pile {
+  position: relative;
+  width: var(--card-w);
+  height: var(--card-h);
+  border-radius: calc(var(--card-w) * 0.08);
+  cursor: pointer;
+}
+
+.pile.column {
+  height: auto; /* a column is as tall as the row, so clicks below the cards count too */
+}
+
+/* The faint outline of an empty place (always card-sized, also in tall columns). */
+.pile::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: var(--card-h);
+  border: 1.5px solid rgba(255, 255, 255, 0.27);
+  border-radius: inherit;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.slot-mark {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: var(--card-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.22);
+  font: calc(var(--card-w) * 0.4) Georgia, serif;
+}
+
+/* ===== Cards ===== */
+
+.card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--card-w);
+  height: var(--card-h);
+  border: 1px solid var(--card-edge);
+  border-radius: calc(var(--card-w) * 0.08);
+  background: var(--card-cream);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  font-family: Georgia, serif;
+  user-select: none;
+}
+
+.card.red {
+  color: var(--card-red);
+}
+
+.card.black {
+  color: var(--card-black);
+}
+
+/* Card back: green with a gold criss-cross pattern and a gold frame. */
+.card.back {
+  border-color: #0c3622;
+  background:
+    repeating-linear-gradient(45deg, rgba(201, 165, 76, 0.43) 0 1.5px, transparent 1.5px 6px),
+    repeating-linear-gradient(-45deg, rgba(201, 165, 76, 0.43) 0 1.5px, transparent 1.5px 6px),
+    #1c5539;
+  box-shadow:
+    inset 0 0 0 calc(var(--card-w) * 0.05) #1c5539,
+    inset 0 0 0 calc(var(--card-w) * 0.07) var(--gold),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* Rank and suit in the corners, e.g. "10♥". The top one must fit in the
+   visible strip of a covered card. */
+.corner {
+  position: absolute;
+  font-size: calc(var(--card-w) * 0.24);
+  font-weight: bold;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.corner.top {
+  top: calc(var(--card-w) * 0.06);
+  left: calc(var(--card-w) * 0.07);
+}
+
+.corner.bottom {
+  right: calc(var(--card-w) * 0.07);
+  bottom: calc(var(--card-w) * 0.06);
+  transform: rotate(180deg);
+}
+
+/* The big symbol in the middle of the card. */
+.centre {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--card-w) * 0.5);
+}
+
+.centre.ace {
+  font-size: calc(var(--card-w) * 0.72);
+}
+
+/* J, Q and K: the letter in a gold frame. */
+.centre.face {
+  inset: 24% 20%;
+  border: calc(var(--card-w) * 0.025) solid var(--gold);
+  border-radius: calc(var(--card-w) * 0.05);
+  background: #f4e7c3;
+  font-size: calc(var(--card-w) * 0.42);
+  font-weight: bold;
+}
+
+/* The selected card (and the cards on top of it) get a gold outline. */
+.card.selected {
+  box-shadow:
+    0 0 0 max(2px, calc(var(--card-w) * 0.035)) var(--gold-light),
+    0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+/* How many cards are left in the stock. */
+.badge {
+  position: absolute;
+  bottom: calc(var(--card-w) * 0.08);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: calc(var(--card-w) * 0.32);
+  padding: calc(var(--card-w) * 0.02) calc(var(--card-w) * 0.08);
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--card-black);
+  font-size: calc(var(--card-w) * 0.2);
+  font-weight: bold;
+  text-align: center;
+}
+
+/* ===== Small screens (phones) ===== */
+
+@media (max-width: 600px) {
+  .panel {
+    padding: 1.75rem 1.25rem;
+  }
+
+  .top-bar {
+    padding: 0.4rem 0.6rem;
+  }
+
+  .message-bar {
+    padding: 0.6rem 0.8rem;
+    font-size: 0.9rem;
+  }
+
+  .corner.bottom {
+    display: none; /* too small to read; the top corner is enough */
+  }
+}
