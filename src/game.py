@@ -156,6 +156,29 @@ class KlondikeGame:
                 return False
         return True
 
+    def find_foundation_for(self, card_id):
+        # Name of a foundation this card may move to right now, or None.
+        # Only READS the game, using the same checks as move_cards.
+        # A non-Ace fits at most one foundation (the one holding its suit);
+        # an Ace goes to the first empty one, because we check them in order.
+        error, source_name, moving_cards = self._check_pick_up(card_id)
+        if error:
+            return None
+        for number in range(FOUNDATION_COUNT):
+            destination = f"foundation_{number}"
+            if self._check_destination(moving_cards, source_name, destination) == "":
+                return destination
+        return None
+
+    def move_to_foundation(self, card_id):
+        # Shortcut (double-click): move the card to a foundation that accepts it.
+        # It ends in move_cards, so the undo stack gets a normal "move" record
+        # and undo/redo work exactly as for any other move.
+        destination = self.find_foundation_for(card_id)
+        if destination is None:
+            return (False, "That card can't go to a foundation yet")
+        return self.move_cards(card_id, destination)
+
     # ==================================================================
     # Checks (these only READ the game; they never change it)
     # ==================================================================

@@ -763,5 +763,131 @@ class UndoRedoTests(unittest.TestCase):
         self.assertEqual(snapshot(game), end)      # identical to the end
 
 
+# ======================================================================
+# Web Phase 2: the foundation shortcut (double-click / double-tap)
+# ======================================================================
+
+class FoundationShortcutTests(unittest.TestCase):
+
+    def assert_refused(self, game, card_id):
+        """Shortcut refused: a reason, no exception, and nothing changed."""
+        before = snapshot(game)
+        self.assertIsNone(game.find_foundation_for(card_id))
+        ok, reason = game.move_to_foundation(card_id)
+        self.assertFalse(ok)
+        self.assertNotEqual(reason, "")
+        self.assertEqual(snapshot(game), before)
+        self.assertEqual(game.move_count(), 0)
+
+    def test_ace_goes_to_the_first_empty_foundation(self):
+        game = empty_table()
+        place(game, "tableau_0", "AH")
+        self.assertEqual(game.move_to_foundation("AH"), (True, ""))
+        self.assertEqual(ids(game, "foundation_0"), ["AH"])
+
+    def test_second_ace_goes_to_the_next_empty_foundation(self):
+        game = empty_table()
+        place(game, "foundation_0", "AH")
+        place(game, "tableau_0", "AS")
+        self.assertEqual(game.find_foundation_for("AS"), "foundation_1")
+        ok, _ = game.move_to_foundation("AS")
+        self.assertTrue(ok)
+        self.assertEqual(ids(game, "foundation_1"), ["AS"])
+
+    def test_card_finds_its_own_suit_even_on_a_later_foundation(self):
+        game = empty_table()
+        place(game, "foundation_0", "AS")
+        place(game, "foundation_1", "AD")
+        place(game, "foundation_2", "AH")
+        place(game, "tableau_3", "2H")
+        self.assertEqual(game.find_foundation_for("2H"), "foundation_2")
+        ok, _ = game.move_to_foundation("2H")
+        self.assertTrue(ok)
+        self.assertEqual(ids(game, "foundation_2"), ["AH", "2H"])
+        assert_consistent(self, game, 4)
+
+    def test_waste_top_card_goes_to_a_foundation(self):
+        game = empty_table()
+        place(game, "waste", "AC")
+        ok, _ = game.move_to_foundation("AC")
+        self.assertTrue(ok)
+        self.assertEqual(ids(game, "foundation_0"), ["AC"])
+        self.assertTrue(game.piles["waste"].is_empty())
+
+    def test_card_that_fits_nowhere_is_refused(self):
+        game = empty_table()
+        place(game, "foundation_0", "AH")
+        place(game, "tableau_0", "3H")          # needs the 2H first
+        place(game, "tableau_1", "2C")          # no clubs foundation yet
+        self.assert_refused(game, "3H")
+        self.assert_refused(game, "2C")
+
+    def test_card_with_cards_on_top_is_refused(self):
+        game = empty_table()
+        place(game, "tableau_0", "2S")
+        place(game, "tableau_0", "AH")          # 2S + AH form a run
+        place(game, "foundation_0", "AS")
+        self.assert_refused(game, "2S")
+
+    def test_cards_that_cannot_be_picked_up_are_refused(self):
+        game = empty_table()
+        place(game, "tableau_0", "AH", face_up=False)
+        place(game, "tableau_0", "KS")
+        place(game, "stock", "AD", face_up=False)
+        place(game, "waste", "AC")
+        place(game, "waste", "9S")              # covers the AC
+        self.assert_refused(game, "AH")         # face down
+        self.assert_refused(game, "AD")         # in the stock
+        self.assert_refused(game, "AC")         # not the top of the waste
+        self.assert_refused(game, "ZZ")         # unknown card
+
+    def test_foundation_card_is_refused(self):
+        game = empty_table()
+        place(game, "foundation_0", "AH")
+        self.assert_refused(game, "AH")
+
+    def test_find_foundation_for_only_reads_the_game(self):
+        game = seeded_game()
+        before = snapshot(game)
+        for card_id in list(game.card_locations):
+            game.find_foundation_for(card_id)
+        self.assertEqual(snapshot(game), before)
+        self.assertEqual(game.move_count(), 0)
+
+    def test_undo_and_redo_after_the_shortcut(self):
+        game = empty_table()
+        place(game, "tableau_0", "5S", face_up=False)
+        place(game, "tableau_0", "AH")
+        before = snapshot(game)
+
+        ok, _ = game.move_to_foundation("AH")
+        self.assertTrue(ok)
+        after = snapshot(game)
+        self.assertTrue(game.piles["tableau_0"].peek().face_up)   # 5S was turned over
+        self.assertEqual(game.move_count(), 1)
+
+        self.assertTrue(game.undo())
+        self.assertEqual(snapshot(game), before)                 # 5S face down again
+        self.assertEqual(game.move_count(), 0)
+
+        self.assertTrue(game.redo())
+        self.assertEqual(snapshot(game), after)
+        self.assertEqual(game.move_count(), 1)
+
+    def test_shortcut_can_win_the_game(self):
+        game = empty_table()
+        for number, suit in enumerate(SUITS):
+            for rank in range(1, 14):
+                if (suit, rank) != ("spades", 13):
+                    card = Card(rank, suit)
+                    card.flip_face_up()
+                    game._place(card, f"foundation_{number}")
+        place(game, "tableau_0", "KS")
+        self.assertFalse(game.is_won())
+        ok, _ = game.move_to_foundation("KS")
+        self.assertTrue(ok)
+        self.assertTrue(game.is_won())
+
+
 if __name__ == "__main__":
     unittest.main()
