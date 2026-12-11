@@ -1055,5 +1055,198 @@ class ScoringTests(unittest.TestCase):
                     self.assertEqual(game.score, final_score)
 
 
+# ======================================================================
+# Web Phase 4B: auto-complete
+# ======================================================================
+
+def near_finished_game():
+    """Ace to 10 of every suit on the foundations, the J, Q, K in four
+    face-up columns that go down in alternating colours. Nothing in the
+    stock or waste: auto-complete is allowed."""
+    game = empty_table()
+    for number, suit in enumerate(SUITS):
+        letter = suit[0].upper()
+        for label in ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10"]:
+            place(game, f"foundation_{number}", label + letter)
+    columns = [["KS", "QH", "JC"], ["KH", "QC", "JD"],
+               ["KD", "QS", "JH"], ["KC", "QD", "JS"]]
+    for column, card_ids in enumerate(columns):
+        for card_id in card_ids:
+            place(game, f"tableau_{column}", card_id)
+    return game
+
+
+class AutoCompleteTests(unittest.TestCase):
+
+    def test_not_allowed_on_a_new_deal(self):
+        self.assertFalse(seeded_game().can_auto_complete())
+
+    def test_allowed_when_everything_is_face_up_and_stock_and_waste_are_empty(self):
+        self.assertTrue(near_finished_game().can_auto_complete())
+
+    def test_not_allowed_with_a_card_in_the_stock(self):
+        game = near_finished_game()
+        card = game.piles["tableau_3"].pop()            # take JS out of its column
+        del game.card_locations[card.card_id]
+        place(game, "stock", "JS", face_up=False)
+        self.assertFalse(game.can_auto_complete())
+
+    def test_not_allowed_with_a_card_on_the_waste(self):
+        game = near_finished_game()
+        card = game.piles["tableau_3"].pop()
+        del game.card_locations[card.card_id]
+        place(game, "waste", "JS")
+        self.assertFalse(game.can_auto_complete())
+
+    def test_not_allowed_with_a_face_down_card(self):
+        game = near_finished_game()
+        game.piles["tableau_0"].peek().flip_face_down()
+        self.assertFalse(game.can_auto_complete())
+
+    def test_not_allowed_when_the_game_is_already_won(self):
+        game = near_finished_game()
+        while game.auto_complete_step() is not None:
+            pass
+        self.assertTrue(game.is_won())
+        self.assertFalse(game.can_auto_complete())
+
+    def test_step_when_not_allowed_returns_none_and_changes_nothing(self):
+        game = seeded_game()
+        before = snapshot(game)
+        self.assertIsNone(game.auto_complete_step())
+        self.assertEqual(snapshot(game), before)
+        self.assertEqual(game.move_count(), 0)
+
+    def test_steps_win_the_game_and_each_step_scores_10(self):
+        game = near_finished_game()
+        steps = 0
+        while True:
+            score_before = game.score
+            step = game.auto_complete_step()
+            if step is None:
+                break
+            card_id, source, destination = step
+            self.assertTrue(source.startswith("tableau_"))
+            self.assertTrue(destination.startswith("foundation_"))
+            self.assertEqual(game.card_locations[card_id]["pile"], destination)
+            self.assertEqual(game.score, score_before + 10)
+            steps += 1
+        self.assertEqual(steps, 12)
+        self.assertTrue(game.is_won())
+        self.assertEqual(game.move_count(), 12)       # 12 normal move records
+        assert_consistent(self, game)
+
+    def test_one_step_can_be_undone(self):
+        game = near_finished_game()
+        before = snapshot(game)
+        self.assertIsNotNone(game.auto_complete_step())
+        self.assertTrue(game.undo())
+        self.assertEqual(snapshot(game), before)
+        self.assertEqual(game.score, 0)
+        self.assertTrue(game.can_auto_complete())
+
+
+# ======================================================================
+# Web Phase 4B: hints
+# ======================================================================
+
+def positions_for_hint_tests():
+    """Many real positions: several deals, both draw modes, at several points of play."""
+    for seed in (1, 7, 42):
+        for draw_count in (1, 3):
+            for rounds in (0, 5, 20, 45):
+                game = seeded_game(seed)
+                game.draw_count = draw_count
+                play_many_actions(game, rounds=rounds)
+                yield game
+
+
+class HintTests(unittest.TestCase):
+
+    def test_hints_come_in_priority_order(self):
+        game = empty_table()
+        place(game, "tableau_0", "AS")                   # -> foundation
+        place(game, "tableau_1", "4D", face_up=False)
+        place(game, "tableau_1", "7H")                   # -> onto 8C, turns 4D over
+        place(game, "tableau_2", "8C")
+        place(game, "waste", "6S")                       # -> onto 7H
+        place(game, "stock", "9D", face_up=False)        # -> draw
+        self.assertEqual(game.get_hints(), [
+            ("foundation", "AS", "tableau_0", "foundation_0"),
+            ("uncover", "7H", "tableau_1", "tableau_2"),
+            ("waste", "6S", "waste", "tableau_1"),
+            ("draw", None, "stock", "waste"),
+        ])
+
+    def test_recycle_hint_when_the_stock_is_empty(self):
+        game = empty_table()
+        place(game, "waste", "5C")
+        place(game, "waste", "9H")
+        self.assertEqual(game.get_hints(), [("recycle", None, "waste", "stock")])
+
+    def test_no_hints_when_nothing_is_possible(self):
+        game = empty_table()
+        place(game, "tableau_0", "5C")
+        self.assertEqual(game.get_hints(), [])
+
+    def test_no_pointless_king_move(self):
+        game = empty_table()
+        place(game, "tableau_0", "KS")                   # already at the bottom
+        self.assertEqual(game.get_hints(), [])
+
+    def test_king_on_a_face_down_card_is_offered_one_empty_column(self):
+        game = empty_table()
+        place(game, "tableau_0", "3D", face_up=False)
+        place(game, "tableau_0", "KS")                   # columns 1-6 are all empty
+        self.assertEqual(game.get_hints(), [("uncover", "KS", "tableau_0", "tableau_1")])
+
+    def test_no_foundation_to_tableau_hint(self):
+        game = empty_table()
+        place(game, "foundation_0", "AH")
+        place(game, "foundation_0", "2H")
+        place(game, "tableau_0", "3S")                   # 2H could legally go here
+        self.assertEqual(game.get_hints(), [])
+
+    def test_no_hint_that_moves_part_of_a_run(self):
+        game = empty_table()
+        place(game, "tableau_0", "5D", face_up=False)
+        place(game, "tableau_0", "9S")
+        place(game, "tableau_0", "8H")                   # 8H -> 9C is legal but pointless
+        place(game, "tableau_1", "9C")
+        self.assertEqual(game.get_hints(), [])
+
+    def test_every_hint_is_legal_and_undoable(self):
+        checked = 0
+        for game in positions_for_hint_tests():
+            for kind, card_id, source, destination in game.get_hints():
+                with self.subTest(kind=kind, card=card_id, to=destination):
+                    before = snapshot(game)
+                    score_before = game.score
+                    if kind in ("draw", "recycle"):
+                        self.assertEqual(kind == "draw", not game.piles["stock"].is_empty())
+                        self.assertTrue(game.draw_from_stock())
+                    else:
+                        self.assertEqual(game.card_locations[card_id]["pile"], source)
+                        ok, reason = game.move_cards(card_id, destination)
+                        self.assertTrue(ok, reason)
+                        if kind == "uncover":
+                            self.assertTrue(game.undo_stack.peek()["flipped"])
+                    self.assertTrue(game.undo())
+                    self.assertEqual(snapshot(game), before)
+                    self.assertEqual(game.score, score_before)
+                    checked += 1
+        self.assertGreater(checked, 50)                  # the test really checked many hints
+
+    def test_get_hints_never_changes_the_game(self):
+        for game in positions_for_hint_tests():
+            before = snapshot(game)
+            score = game.score
+            history = (len(game.undo_stack), len(game.redo_stack))
+            game.get_hints()
+            self.assertEqual(snapshot(game), before)
+            self.assertEqual(game.score, score)
+            self.assertEqual((len(game.undo_stack), len(game.redo_stack)), history)
+
+
 if __name__ == "__main__":
     unittest.main()

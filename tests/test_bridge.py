@@ -90,7 +90,7 @@ class StateShapeTests(BridgeTestCase):
         current = json.loads(text)
         expected_keys = {"stock_count", "waste", "foundations", "tableau",
                          "draw_count", "moves", "can_undo", "can_redo", "is_won",
-                         "score"}
+                         "score", "can_auto_complete"}
         self.assertEqual(set(current), expected_keys)
         self.assertEqual(len(current["tableau"]), 7)
         self.assertEqual(len(current["foundations"]), 4)
@@ -309,6 +309,174 @@ class ScoreSeedAndModeTests(BridgeTestCase):
             with self.subTest(count=bad):
                 self.assertIs(bridge.set_draw_count(bad), False)   # must not raise
                 self.assertEqual(bridge.get_state(), before)
+
+
+# ======================================================================
+# Phase 4B: hints and auto-complete
+# ======================================================================
+
+class HintAndAutoCompleteTests(BridgeTestCase):
+
+    def test_get_hints_returns_a_json_list_of_hints(self):
+        clear_table()
+        place("tableau_0", 1, "spades")
+        place("stock", 9, "diamonds", face_up=False)
+        text = bridge.get_hints()
+        self.assertIsInstance(text, str)
+        self.assertEqual(json.loads(text), [
+            {"kind": "foundation", "card": "AS", "from": "tableau_0", "to": "foundation_0"},
+            {"kind": "draw", "card": None, "from": "stock", "to": "waste"},
+        ])
+
+    def test_get_hints_can_be_an_empty_list(self):
+        clear_table()
+        place("tableau_0", 5, "clubs")
+        self.assertEqual(json.loads(bridge.get_hints()), [])
+
+    def test_get_hints_changes_nothing(self):
+        before = bridge.get_state()
+        bridge.get_hints()
+        self.assertEqual(bridge.get_state(), before)
+
+    def test_auto_complete_runs_to_a_win(self):
+        clear_table()
+        for number, suit in enumerate(SUITS):
+            for rank in range(1, 12):                    # Ace to Jack on the foundations
+                place(f"foundation_{number}", rank, suit)
+        place("tableau_0", 13, "spades")
+        place("tableau_0", 12, "hearts")
+        place("tableau_1", 13, "hearts")
+        place("tableau_1", 12, "clubs")
+        place("tableau_2", 13, "diamonds")
+        place("tableau_2", 12, "spades")
+        place("tableau_3", 13, "clubs")
+        place("tableau_3", 12, "diamonds")
+        self.assertTrue(state()["can_auto_complete"])
+
+        step = json.loads(bridge.auto_complete_step())
+        self.assertTrue(step["ok"])
+        self.assertEqual(step["from"], "tableau_0")
+        self.assertEqual(step["card"], "QH")
+        self.assertTrue(step["to"].startswith("foundation_"))
+        for _ in range(7):
+            self.assertTrue(json.loads(bridge.auto_complete_step())["ok"])
+        current = state()
+        self.assertTrue(current["is_won"])
+        self.assertFalse(current["can_auto_complete"])
+        self.assertEqual(current["score"], 80)          # 8 cards x 10 points
+
+    def test_auto_complete_step_refused_on_a_new_deal(self):
+        before = bridge.get_state()
+        self.assertFalse(state()["can_auto_complete"])
+        self.assertEqual(json.loads(bridge.auto_complete_step()),
+                         {"ok": False, "card": None, "from": None, "to": None})
+        self.assertEqual(bridge.get_state(), before)
+
+
+# ======================================================================
+# Phase 4B: save and resume (load_game replays the saved actions)
+# ======================================================================
+
+class SaveAndResumeTests(BridgeTestCase):
+
+    def tearDown(self):
+        bridge.set_draw_count(1)
+
+    def play_and_record(self, draw_count):
+        """Play a real game through the bridge, recording every SUCCESSFUL
+        action the way app.js does. Hints choose the moves."""
+        bridge.set_draw_count(draw_count)
+        actions = []
+        for _ in range(40):
+            hints = json.loads(bridge.get_hints())
+            moved = False
+            for hint in hints:
+                if hint["kind"] in ("draw", "recycle"):
+                    continue
+                if hint["kind"] == "foundation":
+                    if json.loads(bridge.move_to_foundation(hint["card"]))["ok"]:
+                        actions.append({"type": "foundation", "card": hint["card"]})
+                        moved = True
+                elif move(hint["card"], hint["to"])["ok"]:
+                    actions.append({"type": "move", "card": hint["card"], "to": hint["to"]})
+                    moved = True
+                break
+            if not moved and bridge.draw():
+                actions.append({"type": "draw"})
+        # Finish with some undo and redo, so the redo history is not empty.
+        for kind in ("undo", "undo", "undo", "redo"):
+            if getattr(bridge, kind)():
+                actions.append({"type": kind})
+        return actions
+
+    def test_get_seed_returns_the_seed_as_json_text(self):
+        bridge.new_game(seed=987)
+        self.assertEqual(bridge.get_seed(), "987")
+
+    def test_replay_gives_the_identical_game(self):
+        for draw_count in (1, 3):
+            with self.subTest(draw_count=draw_count):
+                actions = self.play_and_record(draw_count)
+                seed = json.loads(bridge.get_seed())
+                expected = state()
+                self.assertGreater(expected["moves"], 10)
+                self.assertTrue(expected["can_redo"])
+
+                bridge.new_game()                       # something else is on the table
+                self.assertTrue(bridge.load_game(seed, draw_count, json.dumps(actions)))
+                current = state()
+                self.assertEqual(current, expected)     # every pile, score, moves, undo/redo
+                self.assertEqual(json.loads(bridge.get_seed()), seed)
+
+                # The history works after loading, too.
+                self.assertTrue(bridge.redo())
+                self.assertTrue(bridge.undo())
+
+    def test_empty_action_list_gives_the_fresh_deal(self):
+        bridge.new_game(seed=55)
+        start = bridge.get_state()
+        bridge.draw()
+        self.assertTrue(bridge.load_game(55, 1, "[]"))
+        self.assertEqual(bridge.get_state(), start)
+
+    def test_invalid_saves_are_refused_and_reset_cleanly(self):
+        bad_saves = [
+            (1, 1, json.dumps([{"type": "move", "card": "ZZ", "to": "tableau_0"}])),
+            (1, 1, json.dumps([{"type": "fly"}])),
+            (1, 1, json.dumps([{"type": "undo"}])),      # nothing to undo on a fresh deal
+            (1, 1, json.dumps([5])),
+            (1, 1, json.dumps([{"type": "move", "card": ["7H"], "to": {}}])),
+            (1, 1, "this is not JSON"),
+            (1, 1, json.dumps({"type": "draw"})),        # not a list
+            (1, 1, None),
+            ("abc", 1, "[]"),
+            (True, 1, "[]"),
+            (None, 1, "[]"),
+            (1, 2, "[]"),
+            (1, "3", "[]"),
+            (1, 3.0, "[]"),
+        ]
+        for seed, draw_count, actions_json in bad_saves:
+            with self.subTest(seed=seed, draw_count=draw_count, actions=actions_json):
+                bridge.set_draw_count(1)
+                bridge.draw()
+                self.assertIs(bridge.load_game(seed, draw_count, actions_json), False)
+                current = state()
+                self.assertEqual(current["draw_count"], 1)    # the previous mode is kept
+                self.assertEqual(current["moves"], 0)         # a fresh deal
+                self.assertEqual(current["stock_count"], 24)
+                self.assertFalse(current["can_undo"])
+                self.assertFalse(current["can_redo"])
+                self.assertEqual(current["score"], 0)
+
+    def test_a_failure_halfway_also_resets_cleanly(self):
+        bridge.set_draw_count(3)
+        actions = [{"type": "draw"}, {"type": "draw"},
+                   {"type": "move", "card": "AS", "to": "tableau_5"}]   # not legal here
+        self.assertIs(bridge.load_game(42, 1, json.dumps(actions)), False)
+        current = state()
+        self.assertEqual(current["draw_count"], 3)            # back to the mode before
+        self.assertEqual(current["moves"], 0)
 
 
 # ======================================================================

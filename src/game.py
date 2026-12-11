@@ -198,6 +198,114 @@ class KlondikeGame:
         return self.move_cards(card_id, destination)
 
     # ==================================================================
+    # Helpers for the player: auto-complete and hints (web Phase 4B)
+    # ==================================================================
+
+    def can_auto_complete(self):
+        """True when the rest of the game can be played automatically.
+
+        Condition: the stock and the waste are empty, every column card is
+        face up, and the game is not won yet.
+
+        Why this always wins: cards only enter a column through legal moves,
+        so every column is a run going DOWN by one rank. Take the remaining
+        card with the smallest rank: any card above it would be even smaller,
+        and there is none, so it is on TOP of its column. Every smaller card
+        of its suit is already on the foundations, so it can always go there.
+        Repeat until all 52 cards are home.
+        """
+        if not self.piles["stock"].is_empty() or not self.piles["waste"].is_empty():
+            return False
+        if self.is_won():
+            return False
+        for column in range(TABLEAU_COUNT):
+            for card in self.piles[f"tableau_{column}"]:   # walk the column
+                if not card.face_up:
+                    return False
+        return True
+
+    def auto_complete_step(self):
+        """Move ONE column top card to its foundation (one step of auto-complete).
+
+        Returns (card_id, source, destination), or None (and changes nothing)
+        when auto-complete is not allowed. The move goes through move_cards,
+        so it is a normal undoable move worth the normal +10 points.
+        """
+        if not self.can_auto_complete():
+            return None
+        for column in range(TABLEAU_COUNT):
+            source = f"tableau_{column}"
+            pile = self.piles[source]
+            if pile.is_empty():
+                continue
+            card_id = pile.peek().card_id
+            destination = self.find_foundation_for(card_id)
+            if destination is not None:
+                self.move_cards(card_id, destination)
+                return (card_id, source, destination)
+        return None   # not reached when can_auto_complete() is True (see above)
+
+    def get_hints(self):
+        """Useful legal moves, best first. Only READS the game.
+
+        Returns a list of (kind, card_id, source, destination):
+          1. "foundation": the waste top or a column top can go to a foundation
+          2. "uncover":    the first face-up card of a column, lying on a
+                           face-down card, can move to another column, so the
+                           face-down card would be turned over
+          3. "waste":      the waste top can go onto a column
+          4. "draw" (card_id None): draw from the stock, or "recycle" when
+                           the stock is empty and the waste is not
+        Left out on purpose, so hints never go round in circles: moving part
+        of a run, moving a run that already starts at the bottom of its
+        column (such as a King), and foundation -> column moves.
+
+        Cost: the columns are walked once (n cards), and each candidate card
+        is checked against at most 7 columns and 4 foundations with O(1)
+        checks: O(n + c*c + c*f) for c = 7 columns and f = 4 foundations.
+        """
+        hints = []
+        waste = self.piles["waste"]
+
+        # 1. Cards that can go to a foundation.
+        top_piles = []
+        if not waste.is_empty():
+            top_piles.append("waste")
+        for column in range(TABLEAU_COUNT):
+            if not self.piles[f"tableau_{column}"].is_empty():
+                top_piles.append(f"tableau_{column}")
+        for pile_name in top_piles:
+            card_id = self.piles[pile_name].peek().card_id
+            destination = self.find_foundation_for(card_id)
+            if destination is not None:
+                hints.append(("foundation", card_id, pile_name, destination))
+
+        # 2. Moves that turn over a face-down card.
+        for column in range(TABLEAU_COUNT):
+            source = f"tableau_{column}"
+            base = self._first_face_up_on_face_down(source)
+            if base is None:
+                continue
+            error, _, moving_cards = self._check_pick_up(base.card_id)
+            if error:
+                continue
+            for destination in self._tableau_destinations(moving_cards, source):
+                hints.append(("uncover", base.card_id, source, destination))
+
+        # 3. The waste card onto a column.
+        if not waste.is_empty():
+            card = waste.peek()
+            for destination in self._tableau_destinations([card], "waste"):
+                hints.append(("waste", card.card_id, "waste", destination))
+
+        # 4. Otherwise: draw, or turn the waste over.
+        if not self.piles["stock"].is_empty():
+            hints.append(("draw", None, "stock", "waste"))
+        elif not waste.is_empty():
+            hints.append(("recycle", None, "waste", "stock"))
+        return hints
+
+    # ==================================================================
     # Checks (these only READ the game; they never change it)
     # ==================================================================
 
@@ -295,6 +403,40 @@ class KlondikeGame:
 
     def _is_foundation(self, pile_name):
         return pile_name.startswith("foundation_")
+
+    def _first_face_up_on_face_down(self, pile_name):
+        """The first face-up card of a column, if it lies on a face-down card.
+
+        Walks the column from bottom to top (O(n)). Returns None when the
+        column is empty, or when its first face-up card is at the bottom
+        (moving that run would turn nothing over).
+        """
+        below = None
+        for card in self.piles[pile_name]:
+            if card.face_up:
+                if below is not None and not below.face_up:
+                    return card
+                return None
+            below = card
+        return None
+
+    def _tableau_destinations(self, moving_cards, source_name):
+        """Columns these cards may legally move to (for hints).
+
+        Every empty column is the same, so only the first one is offered.
+        """
+        destinations = []
+        offered_empty_column = False
+        for column in range(TABLEAU_COUNT):
+            destination = f"tableau_{column}"
+            if self._check_destination(moving_cards, source_name, destination) != "":
+                continue
+            if self.piles[destination].is_empty():
+                if offered_empty_column:
+                    continue
+                offered_empty_column = True
+            destinations.append(destination)
+        return destinations
 
     def _points_for_move(self, source_name, destination, flipped):
         # The score rule for one legal move (Windows Standard scoring).

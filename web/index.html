@@ -34,6 +34,7 @@
         <!-- Resume is shown only while a game is in progress -->
         <button id="resume-button" class="button primary" hidden>Resume</button>
         <button id="new-game-button" class="button primary" disabled>Loading…</button>
+        <button id="stats-button" class="button">Stats</button>
         <button id="instructions-button" class="button">Instructions</button>
       </div>
 
@@ -78,15 +79,26 @@
         column card +5, foundation back to column &minus;15, turning the waste
         over &minus;100 (Draw 1) or &minus;20 (Draw 3). The score never goes
         below 0, and Undo takes back a move's points exactly.</p>
+      <p><b>Hint.</b> Shows a useful move: the card and the place it can go
+        glow gold. Press Hint again to see the next idea. Hints are free.</p>
+      <p><b>Auto-complete.</b> When the stock and waste are empty and every
+        card is face up, the game can always be won. A gold
+        <b>Auto-complete</b> button appears; press it and the cards fly to the
+        foundations by themselves.</p>
+      <p><b>Stats.</b> Games played, games won, best time, best score and
+        winning streaks are kept in this browser, separately for Draw 1 and
+        Draw 3. A game counts as played from its first move; a game you leave
+        unfinished for a new one counts as a loss.</p>
+      <p><b>Saving.</b> Your game is saved in this browser as you play. If you
+        reload or close the page, choose <b>Resume</b> to carry on.</p>
       <button id="back-button" class="button">Back</button>
     </div>
   </section>
 
   <!-- ===== Game ===== -->
   <section id="game-screen" class="screen game-screen" hidden>
-    <!-- The top bar has four groups. Phase 4 adds its buttons and numbers
-         to the empty groups; the layout already has room for them. -->
-    <header class="top-bar">
+    <!-- The top bar has four groups: navigation, game actions, numbers, helpers. -->
+    <header id="top-bar" class="top-bar">
       <div class="bar-group bar-nav">
         <!-- Wide screens: opens the start menu. Phones: opens the drop-down. -->
         <button id="menu-button" class="button bar-button subtle" aria-label="Menu" aria-expanded="false">
@@ -105,6 +117,7 @@
         <button id="draw-button" class="button bar-button" title="Switch between Draw 1 and Draw 3 (starts a new deal)">
           <span id="draw-button-wide" class="wide-only">Draw 1</span><span id="draw-button-narrow" class="narrow-only">Switch to Draw 3</span>
         </button>
+        <button id="dropdown-stats-button" class="button bar-button dropdown-only">Stats</button>
         <button id="dropdown-instructions-button" class="button bar-button dropdown-only">Instructions</button>
         <button id="dropdown-menu-button" class="button bar-button dropdown-only">Main menu</button>
       </div>
@@ -116,8 +129,12 @@
         <span class="stat"><span class="stat-label">Score</span><span id="score-value" class="stat-value">0</span></span>
       </div>
 
-      <!-- Play helpers. Phase 4B adds Hint before Undo. -->
+      <!-- Play helpers -->
       <div class="bar-group bar-helpers">
+        <button id="hint-button" class="button bar-button outline" aria-label="Hint">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></svg>
+          <span class="label">Hint</span>
+        </button>
         <button id="undo-button" class="button bar-button outline" aria-label="Undo">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 4 9l5 5"/><path d="M4 9h10a5 5 0 0 1 0 10h-4"/></svg>
           <span class="label">Undo</span>
@@ -132,6 +149,9 @@
     <!-- app.js fills the table with slots and cards on every render. -->
     <div id="table" class="table"></div>
 
+    <!-- Shown only when the engine says auto-complete is possible. -->
+    <button id="auto-button" class="button primary auto-button" hidden>Auto-complete</button>
+
     <!-- Messages float above the bottom of the table for a few seconds. -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </section>
@@ -141,13 +161,38 @@
     <div class="panel">
       <h2 class="title">You won!</h2>
       <p class="suit-row" aria-hidden="true">&spades;&#xFE0E; &hearts;&#xFE0E; &diams;&#xFE0E; &clubs;&#xFE0E;</p>
-      <p id="win-summary" class="win-summary"></p>
+      <div class="win-numbers">
+        <span class="stat"><span class="stat-label">Moves</span><span id="win-moves" class="stat-value">0</span></span>
+        <span class="stat"><span class="stat-label">Time</span><span id="win-time" class="stat-value">00:00</span></span>
+        <span class="stat"><span class="stat-label">Score</span><span id="win-score" class="stat-value">0</span></span>
+      </div>
+      <!-- "New best" badges, filled in by app.js -->
+      <p id="win-badges" class="win-badges"></p>
       <button id="play-again-button" class="button primary">Play Again</button>
-      <button id="win-menu-button" class="button">Menu</button>
+      <button id="win-menu-button" class="button">Main Menu</button>
     </div>
   </section>
 
-  <!-- ===== Shared confirmation dialog (New Game, Restart, Draw mode) =====
+  <!-- ===== Stats ===== -->
+  <section id="stats-screen" class="screen" hidden>
+    <div class="panel">
+      <h2 class="page-title">Statistics</h2>
+      <table class="stats-table">
+        <thead>
+          <tr><th></th><th>Draw 1</th><th>Draw 3</th></tr>
+        </thead>
+        <!-- app.js fills in one row per statistic -->
+        <tbody id="stats-body"></tbody>
+      </table>
+      <p id="stats-note" class="stats-note" hidden>Stats can't be saved in this browser, so they last only until the page is closed.</p>
+      <div class="stats-buttons">
+        <button id="reset-stats-button" class="button">Reset Stats</button>
+        <button id="stats-back-button" class="button primary">Back</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== Shared confirmation dialog (New Game, Restart, Draw mode, Reset Stats) =====
        It covers the whole page, so nothing behind it can be clicked. -->
   <div id="dialog" class="dialog-backdrop" hidden>
     <div class="panel dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dialog-message">

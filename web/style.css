@@ -205,9 +205,87 @@ body {
   align-self: center;
 }
 
-.win-summary {
-  margin: 0 0 1rem;
-  font-size: 1.25rem;
+/* ---- Win panel: moves, time and score, then the "New best" badges ---- */
+.win-numbers {
+  display: flex;
+  gap: 1.75rem;
+}
+
+.win-numbers .stat {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.win-numbers .stat + .stat::before {
+  content: none; /* no dots between the numbers here */
+}
+
+.win-numbers .stat-value {
+  font-size: 1.6rem;
+}
+
+.win-badges {
+  min-height: 1.5rem;
+  margin: 0 0 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.badge-new-best {
+  padding: 0.2rem 0.8rem;
+  border: 1px solid var(--gold);
+  border-radius: 999px;
+  background: rgba(201, 165, 76, 0.18);
+  color: var(--gold-light);
+  font-weight: 600;
+}
+
+/* ---- Stats screen ---- */
+.stats-table {
+  border-collapse: collapse;
+  font-size: 1.05rem;
+}
+
+.stats-table th,
+.stats-table td {
+  padding: 0.35rem 0.9rem;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-table th {
+  color: var(--gold-light);
+}
+
+.stats-table td:first-child {
+  color: #b9cdbf;
+  text-align: left;
+}
+
+.stats-table tbody tr + tr td {
+  border-top: 1px solid rgba(201, 165, 76, 0.2);
+}
+
+.stats-note {
+  max-width: 360px;
+  margin: 0;
+  color: var(--error);
+  font-size: 0.95rem;
+}
+
+.stats-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.stats-buttons .button {
+  min-width: 150px;
 }
 
 /* ===== Loading line ===== */
@@ -421,6 +499,9 @@ body {
   left: 50%;
   bottom: 1rem;
   z-index: 2000;
+  /* As wide as the text needs (left: 50% alone would only allow half the
+     screen, so long messages wrapped into a narrow blob on phones). */
+  width: max-content;
   max-width: min(92vw, 640px);
   padding: 0.6rem 1.2rem;
   border: 1px solid rgba(201, 165, 76, 0.6);
@@ -443,6 +524,29 @@ body {
 .toast.error {
   border-color: rgba(255, 138, 115, 0.6);
   color: var(--error);
+}
+
+/* ===== Auto-complete: a gold pill floating above the bottom of the table ===== */
+.auto-button {
+  position: absolute;
+  left: 50%;
+  bottom: 4.25rem; /* above the toast */
+  z-index: 1500;
+  min-width: 0;
+  padding: 0.65rem 1.8rem;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transform: translateX(-50%);
+}
+
+/* ===== The win animation's canvas, over the whole page ===== */
+.win-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
 }
 
 /* ===== The table ===== */
@@ -598,6 +702,34 @@ body {
   z-index: 1000;
   pointer-events: none;
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* A card flying to its foundation during auto-complete: above everything. */
+.card.flying {
+  z-index: 1000;
+}
+
+/* Hint: the card (or pile) and its destination glow gold and pulse. */
+.hint-glow {
+  box-shadow: 0 0 0 3px var(--gold-light), 0 0 18px 6px rgba(227, 196, 109, 0.7);
+  animation: hint-pulse 0.5s ease-in-out 3;
+}
+
+/* An empty pile glows only on its card-sized outline (a column is taller). */
+.pile.hint-glow {
+  box-shadow: none;
+  animation: none;
+}
+
+.pile.hint-glow::before {
+  border-color: var(--gold-light);
+  box-shadow: 0 0 18px 6px rgba(227, 196, 109, 0.7);
+  animation: hint-pulse 0.5s ease-in-out 3;
+}
+
+@keyframes hint-pulse {
+  0%, 100% { box-shadow: 0 0 0 2px var(--gold-light), 0 0 6px 2px rgba(227, 196, 109, 0.5); }
+  50% { box-shadow: 0 0 0 3px var(--gold-light), 0 0 24px 9px rgba(227, 196, 109, 0.85); }
 }
 
 /* The stock is only tapped (never dragged): quick taps must not zoom. */
@@ -895,6 +1027,11 @@ body {
   .panel {
     padding: 2rem 1.25rem 2.25rem;
   }
+
+  .stats-table th,
+  .stats-table td {
+    padding: 0.35rem 0.5rem;
+  }
 }
 
 /* Short screens (phones in landscape): a slimmer bar and panels that fit. */
@@ -925,6 +1062,15 @@ body {
     padding: 0.4rem 1rem;
     font-size: 0.9rem;
   }
+
+  .auto-button {
+    bottom: 3rem;
+    padding: 0.45rem 1.4rem;
+  }
+
+  .win-numbers .stat-value {
+    font-size: 1.3rem;
+  }
 }
 
 /* People who ask their system for less motion get no fades or pulsing. */
@@ -936,5 +1082,10 @@ body {
   .loading-suits span {
     animation: none;
     opacity: 1;
+  }
+
+  .hint-glow,
+  .pile.hint-glow::before {
+    animation: none; /* a steady glow instead of pulsing */
   }
 }

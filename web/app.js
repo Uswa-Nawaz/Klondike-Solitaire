@@ -10,6 +10,10 @@
 // (like selected_card_id in the desktop version's table_view.py), the
 // press or drag in progress, which screen is open, and whether a game is
 // in progress (so the menu can offer Resume).
+// Two things are kept in the browser's localStorage: the player's stats,
+// and a SAVE of the current game. The save is not a copy of the table:
+// it is the deal's seed plus the list of actions, which bridge.load_game()
+// replays through the engine after a reload.
 
 // ---------------------------------------------------------------------
 // Settings
@@ -81,9 +85,9 @@ const WASTE_FAN_GAP = 0.28; // Draw 3 sideways overlap (part of the card width)
 // Cards narrower than this (in pixels) are drawn in the simpler "compact" style.
 const COMPACT_CARD_WIDTH = 70;
 
-const HINT = "Drag a card, or click it and then click where it should go. Double-click sends a card to a foundation.";
+const HELP_MESSAGE = "Drag a card, or click it and then click where it should go. Double-click sends a card to a foundation.";
 const MESSAGE_DURATION_MS = 3000;
-const HINT_DURATION_MS = 6000;
+const HELP_DURATION_MS = 6000;
 
 // A press becomes a drag only after the pointer moves this far (pixels).
 // Fingers wobble more than mice, so touch gets a bigger allowance.
@@ -93,8 +97,25 @@ const DRAG_THRESHOLD_TOUCH = 10;
 // Tapping the selected card again within this time sends it to a foundation.
 const DOUBLE_TAP_MS = 350;
 
-// Where the browser remembers the chosen draw mode between visits.
+// Where the browser remembers things between visits (localStorage keys).
 const DRAW_MODE_KEY = "klondike-draw-mode";
+const STATS_KEY = "klondike-stats-v1";
+const SAVE_KEY = "klondike-save-v1";
+
+// Hint: how long the card and its destination glow.
+const HINT_GLOW_MS = 1500;
+
+// Auto-complete: how long one card takes to fly to its foundation.
+const AUTO_STEP_MS = 180;
+
+// Win animation (bouncing cards).
+const WIN_MAX_MS = 12000;          // it stops by itself after about 12 seconds
+const WIN_LAUNCH_GAP_MS = 220;     // a new card leaves a foundation this often
+const WIN_BOUNCE = 0.75;           // a bounce keeps 75% of the speed (loses 25%)
+
+// Canvas card colours: the same as --card-cream, --card-edge, --card-red,
+// --card-black in style.css.
+const CANVAS_COLOURS = { cream: "#fbf5e6", edge: "#d6c49a", red: "#b3261e", black: "#1e1e24" };
 
 // ---------------------------------------------------------------------
 // Page elements and the small amount of page state
@@ -109,7 +130,15 @@ const menuButton = document.getElementById("menu-button");
 const gameActions = document.getElementById("game-actions");
 const undoButton = document.getElementById("undo-button");
 const redoButton = document.getElementById("redo-button");
-const winSummary = document.getElementById("win-summary");
+const topBar = document.getElementById("top-bar");
+const hintButton = document.getElementById("hint-button");
+const autoButton = document.getElementById("auto-button");
+const winMoves = document.getElementById("win-moves");
+const winTime = document.getElementById("win-time");
+const winScore = document.getElementById("win-score");
+const winBadges = document.getElementById("win-badges");
+const statsBody = document.getElementById("stats-body");
+const statsNote = document.getElementById("stats-note");
 const movesValue = document.getElementById("moves-value");
 const timeValue = document.getElementById("time-value");
 const scoreValue = document.getElementById("score-value");
@@ -123,14 +152,30 @@ const gameScreen = document.getElementById("game-screen");
 // The same width as "max-width: 900px" in style.css: the drop-down layout.
 const narrowScreen = window.matchMedia("(max-width: 900px)");
 
+// True when the player asked their system for less motion: then there is
+// no win animation and auto-complete cards don't fly.
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
 let bridge = null;      // the Python bridge module, once Pyodide has loaded it
 let selected = null;    // the selected card: { cardId: "7H", pile: "tableau_2", time: ... }, or null
 let press = null;       // the mouse button / finger that is down right now, or null
 let drag = null;        // the cards being dragged right now, or null
 let gameInProgress = false;           // true from New Game until the game is won
 let instructionsReturnTo = "menu";    // where Back on the Instructions screen goes
+let statsReturnTo = "menu";           // where Back on the Stats screen goes
 let toastTimer = null;
 let dialogAction = null;              // what the dialog's yes-button will do
+
+// Hints: the engine's list (fetched on the first Hint press) and which one
+// to show next. Both are forgotten after every action (see render).
+let hintList = null;
+let hintIndex = 0;
+let hintTimer = null;
+
+let autoRunning = false;   // true while auto-complete moves the cards
+let savedGame = null;      // { seed, draw_count, actions: [...], elapsed_ms }, or null
+let stats = loadStats();   // { draw1: {...}, draw3: {...} }, see "Stats" below
+let statsCanBeSaved = true;
 
 // The game timer (display only, like the desktop's GamePage timer).
 // It counts milliseconds in two parts:
@@ -163,10 +208,15 @@ async function startPython() {
 
     bridge = pyodide.pyimport("bridge"); // a normal Python import
 
-    // Use the draw mode chosen on an earlier visit (Draw 1 if none was saved).
-    if (loadDrawMode() === 3) {
-      callBridge(() => bridge.set_draw_count(3));
+    // A game saved on an earlier visit is replayed, so Resume can continue
+    // it. Otherwise use the draw mode chosen last time (Draw 1 if none).
+    const resumed = resumeSavedGame();
+    if (!resumed) {
+      callBridge(() => bridge.set_draw_count(loadDrawMode()));
     }
+    // A game left unfinished on an earlier visit (and not resumed) was lost.
+    settleUnfinishedGames(resumed ? modeKey(savedGame.draw_count) : null);
+    updateMenu();
     newGameButton.disabled = false;
     newGameButton.textContent = "New Game";
     loadStatus.hidden = true;
@@ -253,19 +303,23 @@ function render() {
   const otherMode = state.draw_count === 1 ? 3 : 1;
   drawButtonWide.textContent = `Draw ${state.draw_count}`;
   drawButtonNarrow.textContent = `Switch to Draw ${otherMode}`;
+  autoButton.hidden = !state.can_auto_complete || autoRunning;
+
+  // The table was drawn again, so any hint glow is gone. The position may
+  // have changed too, so the next Hint press asks the engine again.
+  hintList = null;
+  hintIndex = 0;
 
   // The timer starts with the first action of a deal (a move or a draw).
+  // That is also the moment the game counts as "played" in the stats.
   if (!timerStarted && state.moves > 0 && !state.is_won) {
     timerStarted = true;
     resumeTimer();
+    recordGamePlayed(state.draw_count);
   }
 
-  if (state.is_won) {
-    pauseTimer(); // the clock stops on a win
-    selected = null;
-    gameInProgress = false;
-    winSummary.textContent = `Moves: ${state.moves}`;
-    showScreen("win");
+  if (state.is_won && gameInProgress) {
+    finishWonGame(state);
   }
 }
 
@@ -448,8 +502,9 @@ function makeElement(tag, className, text) {
 //   pointercancel / lostpointercapture -> give up: redraw the real state
 
 function handlePointerDown(event) {
-  // Only the first finger, and only the left mouse button.
-  if (press !== null || !event.isPrimary || event.button !== 0) {
+  // Only the first finger, and only the left mouse button. Nothing while
+  // auto-complete is moving the cards.
+  if (press !== null || !event.isPrimary || event.button !== 0 || autoRunning) {
     return;
   }
   press = {
@@ -556,10 +611,7 @@ function dropCards(finishedDrag) {
   table.classList.remove("is-dragging");
   const destination = findDropPile(finishedDrag.lead, finishedDrag.pile);
   if (destination !== null) {
-    const result = callBridge(() => JSON.parse(bridge.try_move(finishedDrag.cardId, destination)));
-    if (result !== null && !result.ok) {
-      showMessage(result.message, true);
-    }
+    moveCard(finishedDrag.cardId, destination);
   }
   // Always redraw from the game's state. After a refused move (or no
   // destination) the cards simply appear back where they were.
@@ -615,7 +667,9 @@ function handleTap(target) {
 
     if (pile === "stock") {
       selected = null;
-      callBridge(() => bridge.draw()); // draws, or turns the waste over
+      if (callBridge(() => bridge.draw()) === true) { // draws, or turns the waste over
+        recordAction({ type: "draw" });
+      }
     } else if (selected === null) {
       trySelect(isCard, cardId, pile);
     } else {
@@ -659,8 +713,19 @@ function tryMove(isCard, cardId, pile) {
 
   const cardToMove = selected.cardId;
   selected = null;
-  const result = callBridge(() => JSON.parse(bridge.try_move(cardToMove, pile)));
-  if (result !== null && !result.ok) {
+  moveCard(cardToMove, pile);
+}
+
+// Ask the engine to move a card (dragged or clicked). A refused move shows
+// the engine's reason; a successful one is added to the save.
+function moveCard(cardId, destination) {
+  const result = callBridge(() => JSON.parse(bridge.try_move(cardId, destination)));
+  if (result === null) {
+    return;
+  }
+  if (result.ok) {
+    recordAction({ type: "move", card: cardId, to: destination });
+  } else {
     showMessage(result.message, true);
   }
 }
@@ -668,7 +733,12 @@ function tryMove(isCard, cardId, pile) {
 // Double-click / double-tap: the ENGINE chooses the foundation and checks the rules.
 function sendToFoundation(cardId) {
   const result = callBridge(() => JSON.parse(bridge.move_to_foundation(cardId)));
-  if (result !== null && !result.ok) {
+  if (result === null) {
+    return;
+  }
+  if (result.ok) {
+    recordAction({ type: "foundation", card: cardId });
+  } else {
     showMessage(result.message, true);
   }
 }
@@ -713,14 +783,19 @@ function confirmIfPlaying(message, yesLabel, action) {
   closeDropdown();
   const state = getState();
   if (gameInProgress && state !== null && state.moves > 0 && !state.is_won) {
-    dialogMessage.textContent = message;
-    dialogYesButton.textContent = yesLabel;
-    dialogAction = action;
-    dialog.hidden = false;
-    dialogYesButton.focus();
+    askConfirm(message, yesLabel, action);
   } else {
     action();
   }
+}
+
+// Always ask first (used directly by Reset Stats).
+function askConfirm(message, yesLabel, action) {
+  dialogMessage.textContent = message;
+  dialogYesButton.textContent = yesLabel;
+  dialogAction = action;
+  dialog.hidden = false;
+  dialogYesButton.focus();
 }
 
 function closeDialog() {
@@ -738,18 +813,23 @@ function confirmDialog() {
 
 // ---- New Game, Restart Deal and the draw mode -----------------------
 
-// Everything that starts a deal from the beginning ends here.
+// Everything that starts a deal from the beginning ends here (after the
+// bridge has dealt the cards).
 function beginDeal(message) {
+  // The game that was on the table is gone; if it had been played and not
+  // won, it counts as a loss now.
+  settleUnfinishedGames(null);
   selected = null;
   gameInProgress = true;
   resetTimer();
+  startSave();
   showScreen("game");
-  showMessage(message, false, HINT_DURATION_MS);
+  showMessage(message, false, HELP_DURATION_MS);
 }
 
 function startNewGame() {
   callBridge(() => bridge.new_game());
-  beginDeal(HINT);
+  beginDeal(HELP_MESSAGE);
 }
 
 // New Game from the menu or the top bar.
@@ -817,6 +897,7 @@ function pauseTimer() {
     runningSince = null;
   }
   updateClock();
+  writeSave(); // the save keeps the time, too
 }
 
 // A new deal: back to 00:00, waiting for the first action.
@@ -827,12 +908,16 @@ function resetTimer() {
   updateClock();
 }
 
-function elapsedSeconds() {
+function elapsedMs() {
   let total = timeBefore;
   if (runningSince !== null) {
     total += performance.now() - runningSince;
   }
-  return Math.floor(total / 1000);
+  return total;
+}
+
+function elapsedSeconds() {
+  return Math.floor(elapsedMs() / 1000);
 }
 
 // 75 seconds -> "01:15"; an hour or more -> "1:02:03".
@@ -862,9 +947,13 @@ function showMessage(text, isError, duration = MESSAGE_DURATION_MS) {
   toastTimer = setTimeout(() => toast.classList.remove("visible"), duration);
 }
 
-function undoOrRedo(action) {
+// kind is "undo" or "redo"; both are added to the save when they worked.
+function undoOrRedo(kind) {
   selected = null;
-  callBridge(action);
+  const done = callBridge(() => (kind === "undo" ? bridge.undo() : bridge.redo()));
+  if (done === true) {
+    recordAction({ type: kind });
+  }
   render();
 }
 
@@ -912,6 +1001,553 @@ function addPanelDiamonds() {
 }
 
 // =====================================================================
+// 7. Hints (the ENGINE finds them; the page only makes them glow)
+// =====================================================================
+
+const HINT_TEXTS = {
+  foundation: "this card can go to a foundation.",
+  uncover: "move this card to turn over the card under it.",
+  waste: "play the waste card onto a column.",
+  draw: "draw a card from the stock.",
+  recycle: "turn the waste back over.",
+};
+
+// Each press shows the next hint in the engine's list, then starts again
+// at the first one. render() forgets the list after every action.
+function showHint() {
+  closeDropdown();
+  if (hintList === null) {
+    hintList = callBridge(() => JSON.parse(bridge.get_hints()));
+    hintIndex = 0;
+    if (hintList === null) {
+      return;
+    }
+  }
+  if (hintList.length === 0) {
+    showMessage("No moves available — try Restart Deal or New Game", false);
+    return;
+  }
+  const position = hintIndex % hintList.length;
+  const hint = hintList[position];
+  hintIndex += 1;
+
+  clearHintGlow();
+  void table.offsetWidth; // let the browser notice the removal, so the pulse starts again
+
+  const glowing = [];
+  if (hint.card === null) {
+    glowing.push(pileGlowTarget("stock")); // draw or recycle: the stock glows
+  } else {
+    const card = table.querySelector(`.card[data-card-id="${hint.card}"]`);
+    if (card !== null) {
+      // The card and every card on top of it: the run that would move.
+      const pileCards = Array.from(card.parentElement.querySelectorAll(".card"));
+      glowing.push(...pileCards.slice(pileCards.indexOf(card)));
+    }
+    glowing.push(pileGlowTarget(hint.to));
+  }
+  for (const element of glowing) {
+    if (element !== null) {
+      element.classList.add("hint-glow");
+    }
+  }
+  hintTimer = setTimeout(clearHintGlow, HINT_GLOW_MS);
+
+  const counter = hintList.length > 1 ? ` (${position + 1} of ${hintList.length})` : "";
+  showMessage(`Hint: ${HINT_TEXTS[hint.kind]}${counter}`, false);
+}
+
+// What glows for a pile: its top card, or the empty pile itself.
+function pileGlowTarget(pileName) {
+  const pile = table.querySelector(`.pile[data-pile="${pileName}"]`);
+  if (pile === null) {
+    return null;
+  }
+  const cards = pile.querySelectorAll(".card");
+  return cards.length > 0 ? cards[cards.length - 1] : pile;
+}
+
+function clearHintGlow() {
+  clearTimeout(hintTimer);
+  for (const element of table.querySelectorAll(".hint-glow")) {
+    element.classList.remove("hint-glow");
+  }
+}
+
+// =====================================================================
+// 8. Auto-complete
+// =====================================================================
+
+// One card at a time: the ENGINE moves it to a foundation, the page shows
+// it flying there, then the table is drawn again. Meanwhile the table and
+// the top bar ignore all input ("inert" makes them unclickable).
+async function runAutoComplete() {
+  if (autoRunning) {
+    return;
+  }
+  autoRunning = true;
+  selected = null;
+  clearHintGlow();
+  autoButton.hidden = true;
+  topBar.inert = true;
+  table.inert = true;
+  try {
+    while (gameInProgress) {
+      const step = callBridge(() => JSON.parse(bridge.auto_complete_step()));
+      if (step === null || !step.ok) {
+        break;
+      }
+      recordAction({ type: "move", card: step.card, to: step.to });
+      await flyCard(step.card, step.to);
+      render(); // after the last card, render() sees the win
+    }
+  } finally {
+    autoRunning = false;
+    topBar.inert = false;
+    table.inert = false;
+  }
+  if (gameInProgress) {
+    render(); // stopped before the end: show the real table again
+  }
+}
+
+// Slide a card's element from where it is drawn to the foundation.
+// Returns a Promise that is fulfilled when the slide is over.
+function flyCard(cardId, destination) {
+  const card = table.querySelector(`.card[data-card-id="${cardId}"]`);
+  const target = table.querySelector(`.pile[data-pile="${destination}"]`);
+  if (card === null || target === null || reducedMotion.matches) {
+    return wait(reducedMotion.matches ? 60 : 0);
+  }
+  const from = card.getBoundingClientRect();
+  const to = target.getBoundingClientRect();
+  card.classList.add("flying");
+  const flight = card.animate(
+    [
+      { transform: "translate(0, 0)" },
+      { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px)` },
+    ],
+    { duration: AUTO_STEP_MS, easing: "ease-in-out", fill: "forwards" },
+  );
+  return flight.finished.catch(() => {}); // a cancelled slide is fine too
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// =====================================================================
+// 9. Winning: the bouncing cards, then the win panel
+// =====================================================================
+
+function finishWonGame(state) {
+  gameInProgress = false;
+  selected = null;
+  pauseTimer(); // the clock stops on a win
+  const seconds = elapsedSeconds();
+  const best = recordWin(state.draw_count, seconds, state.score);
+  clearSave(); // a won game is not resumed
+
+  winMoves.textContent = String(state.moves);
+  winTime.textContent = formatTime(seconds);
+  winScore.textContent = String(state.score);
+  winBadges.replaceChildren();
+  if (best.time) {
+    winBadges.append(makeElement("span", "badge-new-best", "★ New best time!"));
+  }
+  if (best.score) {
+    winBadges.append(makeElement("span", "badge-new-best", "★ New best score!"));
+  }
+  playWinAnimation(state, () => showScreen("win"));
+}
+
+// The classic bouncing-card cascade, drawn on a <canvas> over the page.
+// The canvas is never cleared, so every card leaves a trail behind it.
+// A click, a tap or any key skips it; it also stops after WIN_MAX_MS.
+// 'done' is called once at the end.
+function playWinAnimation(state, done) {
+  if (reducedMotion.matches) {
+    done(); // no animation for people who asked for less motion
+    return;
+  }
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const ratio = window.devicePixelRatio || 1;
+  const canvas = makeElement("canvas", "win-canvas");
+  canvas.width = Math.round(width * ratio);   // real pixels, so it is sharp on
+  canvas.height = Math.round(height * ratio); // high-resolution screens
+  document.body.append(canvas);
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio); // from now on we draw in normal page pixels
+
+  // Where the four foundations are on screen; the cards start there.
+  const slots = [];
+  for (let number = 0; number < 4; number++) {
+    slots.push(table.querySelector(`.pile[data-pile="foundation_${number}"]`).getBoundingClientRect());
+  }
+  const cardW = slots[0].width;
+  const cardH = slots[0].height;
+
+  // Launch order: the four Kings, then the four Queens, ... down to the Aces.
+  // Each foundation holds Ace (index 0) to King (index 12).
+  const queue = [];
+  for (let rank = 13; rank >= 1; rank--) {
+    for (let number = 0; number < 4; number++) {
+      const cards = state.foundations[number];
+      queue.push({ card: cards[rank - 1], below: rank > 1 ? cards[rank - 2] : null, slot: slots[number] });
+    }
+  }
+
+  const gravity = height * 2.5; // pixels per second, per second
+  let flying = [];
+  let launched = 0;
+  let start = null;
+  let last = null;
+  let frameId = 0;
+  let finished = false;
+
+  function launch(item) {
+    // The next card down now shows on the foundation (or an empty place).
+    if (item.below !== null) {
+      drawCanvasCard(context, item.below, item.slot.left, item.slot.top, cardW, cardH);
+    } else {
+      drawEmptyPlace(context, item.slot.left, item.slot.top, cardW, cardH);
+    }
+    const direction = Math.random() < 0.5 ? -1 : 1;
+    flying.push({
+      card: item.card,
+      x: item.slot.left,
+      y: item.slot.top,
+      vx: direction * width * (0.12 + Math.random() * 0.18), // sideways speed (pixels per second)
+      vy: -height * Math.random() * 0.6,                      // a small push upwards
+    });
+  }
+
+  function frame(now) {
+    if (finished) {
+      return;
+    }
+    if (start === null) {
+      start = now;
+      last = now;
+    }
+    const seconds = Math.min((now - last) / 1000, 0.05); // time since the last frame
+    last = now;
+    const time = now - start;
+    if (time > WIN_MAX_MS) {
+      finish();
+      return;
+    }
+    while (launched < queue.length && time >= launched * WIN_LAUNCH_GAP_MS) {
+      launch(queue[launched]);
+      launched += 1;
+    }
+    for (const card of flying) {
+      // Simple physics: gravity changes the speed, the speed changes the place.
+      card.vy += gravity * seconds;
+      card.x += card.vx * seconds;
+      card.y += card.vy * seconds;
+      if (card.y + cardH > height) {
+        // Hit the bottom: bounce back up, a little slower each time.
+        card.y = height - cardH;
+        card.vy = -card.vy * WIN_BOUNCE;
+      }
+      drawCanvasCard(context, card.card, card.x, card.y, cardW, cardH);
+    }
+    // A card that has left the screen at the side is finished.
+    flying = flying.filter((card) => card.x + cardW > 0 && card.x < width);
+    if (launched === queue.length && flying.length === 0) {
+      finish();
+      return;
+    }
+    frameId = requestAnimationFrame(frame);
+  }
+
+  function skipByKey(event) {
+    event.preventDefault();  // the key must not also press a button
+    event.stopPropagation();
+    finish();
+  }
+
+  function finish() {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    cancelAnimationFrame(frameId);
+    canvas.removeEventListener("click", finish);
+    window.removeEventListener("keydown", skipByKey, true);
+    canvas.remove();
+    done();
+  }
+
+  canvas.addEventListener("click", finish);              // a click or a tap
+  window.addEventListener("keydown", skipByKey, true);   // any key
+  frameId = requestAnimationFrame(frame);
+}
+
+// A simple card face for the canvas: cream card, rank and suit in the
+// corner, one big suit symbol in the middle.
+function drawCanvasCard(context, card, x, y, w, h) {
+  roundedRectangle(context, x, y, w, h, w * 0.08);
+  context.fillStyle = CANVAS_COLOURS.cream;
+  context.fill();
+  context.lineWidth = 1;
+  context.strokeStyle = CANVAS_COLOURS.edge;
+  context.stroke();
+
+  const symbol = SUIT_SYMBOLS[card.suit];
+  context.fillStyle = card.colour === "red" ? CANVAS_COLOURS.red : CANVAS_COLOURS.black;
+  context.textAlign = "left";
+  context.textBaseline = "top";
+  context.font = `600 ${Math.max(9, w * 0.17)}px "Segoe UI", system-ui, sans-serif`;
+  context.fillText(card.label + symbol, x + w * 0.07, y + h * 0.03);
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.font = `${w * 0.5}px "Segoe UI", system-ui, sans-serif`;
+  context.fillText(symbol, x + w / 2, y + h * 0.56);
+}
+
+// An empty foundation place (after its Ace has left).
+function drawEmptyPlace(context, x, y, w, h) {
+  roundedRectangle(context, x, y, w, h, w * 0.08);
+  context.fillStyle = "#14512f";
+  context.fill();
+  context.strokeStyle = "rgba(255, 255, 255, 0.27)";
+  context.stroke();
+}
+
+// The outline of a rectangle with rounded corners of radius r.
+function roundedRectangle(context, x, y, w, h, r) {
+  context.beginPath();
+  context.moveTo(x + r, y);
+  context.arcTo(x + w, y, x + w, y + h, r);
+  context.arcTo(x + w, y + h, x, y + h, r);
+  context.arcTo(x, y + h, x, y, r);
+  context.arcTo(x, y, x + w, y, r);
+  context.closePath();
+}
+
+// =====================================================================
+// 10. Stats (kept in localStorage, one set for each draw mode)
+// =====================================================================
+//
+// Rules:
+//   - A game counts as PLAYED at its first action (when the timer starts);
+//     from then on it is "unfinished" until it is won.
+//   - A WIN adds to won and to the current streak, and can set a new best
+//     time, best score and best streak.
+//   - An unfinished game that is thrown away (New Game, Restart Deal, a
+//     draw-mode switch, or a reload without resuming it) is a LOSS:
+//     the current streak goes back to 0. A resumed game is not a loss.
+
+function emptyModeStats() {
+  return { played: 0, won: 0, bestTime: null, bestScore: null,
+           currentStreak: 0, bestStreak: 0, unfinished: false };
+}
+
+function modeKey(drawCount) {
+  return drawCount === 3 ? "draw3" : "draw1";
+}
+
+function loadStats() {
+  const loaded = { draw1: emptyModeStats(), draw3: emptyModeStats() };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STATS_KEY));
+    for (const key of ["draw1", "draw3"]) {
+      if (saved !== null && typeof saved[key] === "object") {
+        Object.assign(loaded[key], saved[key]);
+      }
+    }
+  } catch (error) {
+    // Blocked storage or damaged data: start from zero.
+  }
+  return loaded;
+}
+
+function saveStats() {
+  try {
+    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
+    statsCanBeSaved = true;
+  } catch (error) {
+    statsCanBeSaved = false; // the stats still work until the page is closed
+  }
+}
+
+function recordGamePlayed(drawCount) {
+  const mode = stats[modeKey(drawCount)];
+  mode.played += 1;
+  mode.unfinished = true;
+  saveStats();
+}
+
+// Every unfinished game is now a loss, except in the mode 'keepKey'
+// (a resumed game that is still being played), or null for none.
+function settleUnfinishedGames(keepKey) {
+  let changed = false;
+  for (const key of ["draw1", "draw3"]) {
+    if (key !== keepKey && stats[key].unfinished) {
+      stats[key].unfinished = false;
+      stats[key].currentStreak = 0;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveStats();
+  }
+}
+
+// Returns which records were beaten: { time: true/false, score: true/false }.
+function recordWin(drawCount, seconds, score) {
+  const mode = stats[modeKey(drawCount)];
+  if (!mode.unfinished) {
+    mode.played += 1; // not counted yet (for example, stats were reset mid-game)
+  }
+  mode.unfinished = false;
+  mode.won += 1;
+  mode.currentStreak += 1;
+  mode.bestStreak = Math.max(mode.bestStreak, mode.currentStreak);
+  const best = {
+    time: mode.bestTime === null || seconds < mode.bestTime,
+    score: mode.bestScore === null || score > mode.bestScore,
+  };
+  if (best.time) {
+    mode.bestTime = seconds;
+  }
+  if (best.score) {
+    mode.bestScore = score;
+  }
+  saveStats();
+  return best;
+}
+
+function showStats(returnTo) {
+  statsReturnTo = returnTo;
+  saveStats(); // also finds out whether this browser can save them
+  renderStats();
+  showScreen("stats");
+}
+
+// One table row per statistic, with the Draw 1 and Draw 3 values.
+function renderStats() {
+  const dash = "–";
+  const rows = [
+    ["Games played", (mode) => String(mode.played)],
+    ["Games won", (mode) => String(mode.won)],
+    ["Win rate", (mode) => (mode.played > 0 ? `${Math.round((mode.won / mode.played) * 100)}%` : dash)],
+    ["Best time", (mode) => (mode.bestTime === null ? dash : formatTime(mode.bestTime))],
+    ["Best score", (mode) => (mode.bestScore === null ? dash : String(mode.bestScore))],
+    ["Current streak", (mode) => String(mode.currentStreak)],
+    ["Best streak", (mode) => String(mode.bestStreak)],
+  ];
+  statsBody.replaceChildren();
+  for (const [label, valueOf] of rows) {
+    const row = document.createElement("tr");
+    row.append(makeElement("td", "", label),
+               makeElement("td", "", valueOf(stats.draw1)),
+               makeElement("td", "", valueOf(stats.draw3)));
+    statsBody.append(row);
+  }
+  statsNote.hidden = statsCanBeSaved;
+}
+
+function askToResetStats() {
+  askConfirm("Reset all statistics for Draw 1 and Draw 3? This can't be undone.", "Reset", () => {
+    stats = { draw1: emptyModeStats(), draw3: emptyModeStats() };
+    saveStats();
+    renderStats();
+  });
+}
+
+// =====================================================================
+// 11. Saving and resuming the game (localStorage)
+// =====================================================================
+//
+// The save is { seed, draw_count, actions, elapsed_ms }. Every action that
+// WORKED is added to 'actions', e.g. { type: "move", card: "7H", to: "tableau_2" }.
+// After a reload, bridge.load_game() deals the same seed and replays the
+// actions through the engine, so the rules are checked again and the score
+// and undo/redo history come back exactly.
+
+// A new deal: its seed and draw mode, no actions yet.
+function startSave() {
+  const state = getState();
+  const seed = callBridge(() => JSON.parse(bridge.get_seed()));
+  if (state === null || seed === null) {
+    savedGame = null;
+    return;
+  }
+  savedGame = { seed: seed, draw_count: state.draw_count, actions: [], elapsed_ms: 0 };
+  writeSave();
+}
+
+function recordAction(action) {
+  if (savedGame === null) {
+    return;
+  }
+  savedGame.actions.push(action);
+  writeSave();
+}
+
+function writeSave() {
+  if (savedGame === null) {
+    return;
+  }
+  savedGame.elapsed_ms = Math.round(elapsedMs());
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(savedGame));
+  } catch (error) {
+    // Not saved; the game itself still works.
+  }
+}
+
+function clearSave() {
+  savedGame = null;
+  try {
+    localStorage.removeItem(SAVE_KEY);
+  } catch (error) {
+    // Nothing to do.
+  }
+}
+
+// At start-up: replay a saved game. Returns true if that worked. A save
+// that is damaged, or that the engine refuses (for example after an update
+// changed the rules), is quietly thrown away.
+function resumeSavedGame() {
+  let save = null;
+  try {
+    save = JSON.parse(localStorage.getItem(SAVE_KEY));
+  } catch (error) {
+    save = null;
+  }
+  if (save === null || typeof save !== "object" || !Array.isArray(save.actions)) {
+    clearSave();
+    return false;
+  }
+  const loaded = callBridge(() => bridge.load_game(save.seed, save.draw_count, JSON.stringify(save.actions)));
+  const state = loaded === true ? getState() : null;
+  if (state === null || state.is_won) {
+    clearSave();
+    return false;
+  }
+
+  savedGame = {
+    seed: save.seed,
+    draw_count: state.draw_count,
+    actions: save.actions,
+    elapsed_ms: Math.max(0, Number(save.elapsed_ms) || 0),
+  };
+  gameInProgress = true;
+  // The timer goes on from the saved time (it had started if there were actions).
+  timerStarted = savedGame.actions.length > 0;
+  timeBefore = savedGame.elapsed_ms;
+  runningSince = null;
+  updateClock();
+  saveDrawMode(state.draw_count);
+  return true;
+}
+
+// =====================================================================
 // Start-up: connect the listeners
 // =====================================================================
 
@@ -927,6 +1563,11 @@ resumeButton.addEventListener("click", resumeGame);
 newGameButton.addEventListener("click", askForNewGame);
 document.getElementById("instructions-button").addEventListener("click", () => openInstructions("menu"));
 document.getElementById("back-button").addEventListener("click", () => showScreen(instructionsReturnTo));
+document.getElementById("stats-button").addEventListener("click", () => showStats("menu"));
+
+// Stats screen
+document.getElementById("stats-back-button").addEventListener("click", () => showScreen(statsReturnTo));
+document.getElementById("reset-stats-button").addEventListener("click", askToResetStats);
 
 // Game screen top bar and drop-down
 menuButton.addEventListener("click", handleMenuButton);
@@ -935,10 +1576,13 @@ document.getElementById("restart-button").addEventListener("click", () =>
   confirmIfPlaying("Restart this deal from the beginning? Your moves will be lost.",
                    "Restart", restartDeal));
 document.getElementById("draw-button").addEventListener("click", askForDrawSwitch);
+document.getElementById("dropdown-stats-button").addEventListener("click", () => showStats("game"));
 document.getElementById("dropdown-instructions-button").addEventListener("click", () => openInstructions("game"));
 document.getElementById("dropdown-menu-button").addEventListener("click", () => showScreen("menu"));
-undoButton.addEventListener("click", () => undoOrRedo(() => bridge.undo()));
-redoButton.addEventListener("click", () => undoOrRedo(() => bridge.redo()));
+undoButton.addEventListener("click", () => undoOrRedo("undo"));
+redoButton.addEventListener("click", () => undoOrRedo("redo"));
+hintButton.addEventListener("click", showHint);
+autoButton.addEventListener("click", runAutoComplete);
 window.addEventListener("pointerdown", closeDropdownOnOutsidePress, true); // true: before the table sees it
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -967,6 +1611,9 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 setInterval(updateClock, 500);
+
+// Closing or reloading the page: keep the time in the save.
+window.addEventListener("pagehide", writeSave);
 
 // Win screen
 document.getElementById("play-again-button").addEventListener("click", startNewGame);

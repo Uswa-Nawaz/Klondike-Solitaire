@@ -61,11 +61,38 @@ def set_draw_count(count):
     Only the numbers 1 and 3 are accepted; anything else returns False
     and changes nothing.
     """
-    if isinstance(count, bool) or not isinstance(count, int) or count not in (1, 3):
+    if not _is_draw_count(count):
         return False
     _game.draw_count = count
     new_game()
     return True
+
+
+def get_seed():
+    """The seed of the current deal as JSON text (e.g. "123456"), so the page can save it."""
+    return json.dumps(_seed)
+
+
+def load_game(seed, draw_count, actions_json):
+    """Rebuild a saved game: deal 'seed' in 'draw_count' mode, then replay the actions.
+
+    actions_json is JSON text of a list such as
+        [{"type": "draw"}, {"type": "move", "card": "7H", "to": "tableau_2"},
+         {"type": "foundation", "card": "AS"}, {"type": "undo"}, {"type": "redo"}]
+    Every action goes through the engine's normal methods, so the rules are
+    checked again and the score, undo and redo history come back exactly.
+
+    Returns True when every action worked. If anything is wrong (bad input,
+    an unknown action, or a move the engine refuses, for example after the
+    rules were changed by an update), it returns False and deals a fresh
+    random game in the previous draw mode, so the page can carry on normally.
+    """
+    previous_draw_count = _game.draw_count
+    if _replay(seed, draw_count, actions_json):
+        return True
+    _game.draw_count = previous_draw_count
+    new_game()
+    return False
 
 
 def can_pick_up(card_id):
@@ -114,6 +141,30 @@ def redo():
     return _game.redo()
 
 
+def auto_complete_step():
+    """Move one card to a foundation during auto-complete.
+
+    Returns JSON text: {"ok": true, "card": "5H", "from": "tableau_3", "to": "foundation_1"},
+    or {"ok": false, ...} with nulls when auto-complete is not possible.
+    """
+    step = _game.auto_complete_step()
+    if step is None:
+        return json.dumps({"ok": False, "card": None, "from": None, "to": None})
+    card_id, source, destination = step
+    return json.dumps({"ok": True, "card": card_id, "from": source, "to": destination})
+
+
+def get_hints():
+    """The engine's hints as JSON text: [{"kind", "card", "from", "to"}, ...], best first.
+
+    "card" is null for the "draw" and "recycle" hints.
+    """
+    hints = []
+    for kind, card_id, source, destination in _game.get_hints():
+        hints.append({"kind": kind, "card": card_id, "from": source, "to": destination})
+    return json.dumps(hints)
+
+
 # ======================================================================
 # Reading the game (JavaScript calls this after every action)
 # ======================================================================
@@ -144,6 +195,7 @@ def get_state():
         "can_redo": _game.can_redo(),
         "is_won": _game.is_won(),
         "score": _game.score,
+        "can_auto_complete": _game.can_auto_complete(),
     }
     return json.dumps(state)
 
@@ -180,6 +232,59 @@ def _pile_data(pile_name):
 
 def _result(ok, message):
     return json.dumps({"ok": ok, "message": message})
+
+
+def _is_draw_count(value):
+    """Only the whole numbers 1 and 3 (True, 3.0 or "3" are refused)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value in (1, 3)
+
+
+def _replay(seed, draw_count, actions_json):
+    """load_game's work. Returns False at the first problem."""
+    if not isinstance(seed, int) or isinstance(seed, bool) or not _is_draw_count(draw_count):
+        return False
+    if not isinstance(actions_json, str):
+        return False
+    try:
+        actions = json.loads(actions_json)
+    except ValueError:            # not valid JSON text
+        return False
+    if not isinstance(actions, list):
+        return False
+
+    _game.draw_count = draw_count
+    new_game(seed)
+    for action in actions:
+        if not _replay_action(action):
+            return False
+    return True
+
+
+def _replay_action(action):
+    """Do one saved action with the engine. True if the engine accepted it."""
+    if not isinstance(action, dict):
+        return False
+    kind = action.get("type")
+    card_id = action.get("card")
+    destination = action.get("to")
+
+    if kind == "move":
+        if not isinstance(card_id, str) or not isinstance(destination, str):
+            return False
+        moved, _ = _game.move_cards(card_id, destination)
+        return moved
+    if kind == "foundation":
+        if not isinstance(card_id, str):
+            return False
+        moved, _ = _game.move_to_foundation(card_id)
+        return moved
+    if kind == "draw":
+        return _game.draw_from_stock()
+    if kind == "undo":
+        return _game.undo()
+    if kind == "redo":
+        return _game.redo()
+    return False                  # an unknown action
 
 
 # Deal the first game with a remembered seed, so Restart Deal always works.
