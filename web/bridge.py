@@ -22,8 +22,10 @@ import random
 from card import RANK_LABELS
 from game import FOUNDATION_COUNT, TABLEAU_COUNT, KlondikeGame
 
-# The one game the web page plays. Creating it deals the first game.
+# The one game the web page plays (new_game() at the bottom of this file
+# deals it), and the seed of its current deal, so Restart Deal can replay it.
 _game = KlondikeGame()
+_seed = None
 
 
 # ======================================================================
@@ -31,15 +33,39 @@ _game = KlondikeGame()
 # ======================================================================
 
 def new_game(seed=None):
-    """Deal a new game. The same seed always gives the same deal.
+    """Deal a new game and remember its seed. The same seed always gives the same deal.
 
-    KlondikeGame.new_game() already accepts a random-number generator and
-    passes it to shuffle_deck(), so the engine needs no change for this.
+    Without a seed, a random one is chosen. KlondikeGame.new_game() already
+    accepts a random-number generator and passes it to shuffle_deck(), so
+    the engine needs no change for this.
     """
-    rng = None
-    if seed is not None:
-        rng = random.Random(seed)
-    _game.new_game(rng)
+    global _seed
+    if seed is None:
+        seed = random.randrange(1, 2**31)
+    _seed = seed
+    _game.new_game(random.Random(_seed))
+
+
+def restart_deal():
+    """Deal the CURRENT game again from the start: same shuffle, same draw mode.
+
+    Moves, undo/redo history and score start again from zero.
+    """
+    _game.new_game(random.Random(_seed))
+    return True
+
+
+def set_draw_count(count):
+    """Switch between Draw 1 and Draw 3. This always deals a new game.
+
+    Only the numbers 1 and 3 are accepted; anything else returns False
+    and changes nothing.
+    """
+    if isinstance(count, bool) or not isinstance(count, int) or count not in (1, 3):
+        return False
+    _game.draw_count = count
+    new_game()
+    return True
 
 
 def can_pick_up(card_id):
@@ -117,6 +143,7 @@ def get_state():
         "can_undo": _game.can_undo(),
         "can_redo": _game.can_redo(),
         "is_won": _game.is_won(),
+        "score": _game.score,
     }
     return json.dumps(state)
 
@@ -153,3 +180,7 @@ def _pile_data(pile_name):
 
 def _result(ok, message):
     return json.dumps({"ok": ok, "message": message})
+
+
+# Deal the first game with a remembered seed, so Restart Deal always works.
+new_game()

@@ -93,6 +93,9 @@ const DRAG_THRESHOLD_TOUCH = 10;
 // Tapping the selected card again within this time sends it to a foundation.
 const DOUBLE_TAP_MS = 350;
 
+// Where the browser remembers the chosen draw mode between visits.
+const DRAW_MODE_KEY = "klondike-draw-mode";
+
 // ---------------------------------------------------------------------
 // Page elements and the small amount of page state
 // ---------------------------------------------------------------------
@@ -101,17 +104,24 @@ const table = document.getElementById("table");
 const toast = document.getElementById("toast");
 const resumeButton = document.getElementById("resume-button");
 const newGameButton = document.getElementById("new-game-button");
-const menuButtons = document.getElementById("menu-buttons");
-const confirmNewGame = document.getElementById("confirm-new-game");
 const loadStatus = document.getElementById("load-status");
 const menuButton = document.getElementById("menu-button");
 const gameActions = document.getElementById("game-actions");
 const undoButton = document.getElementById("undo-button");
 const redoButton = document.getElementById("redo-button");
 const winSummary = document.getElementById("win-summary");
+const movesValue = document.getElementById("moves-value");
+const timeValue = document.getElementById("time-value");
+const scoreValue = document.getElementById("score-value");
+const drawButtonWide = document.getElementById("draw-button-wide");
+const drawButtonNarrow = document.getElementById("draw-button-narrow");
+const dialog = document.getElementById("dialog");
+const dialogMessage = document.getElementById("dialog-message");
+const dialogYesButton = document.getElementById("dialog-yes-button");
+const gameScreen = document.getElementById("game-screen");
 
-// The same width as "max-width: 700px" in style.css: the phone layout.
-const narrowScreen = window.matchMedia("(max-width: 700px)");
+// The same width as "max-width: 900px" in style.css: the drop-down layout.
+const narrowScreen = window.matchMedia("(max-width: 900px)");
 
 let bridge = null;      // the Python bridge module, once Pyodide has loaded it
 let selected = null;    // the selected card: { cardId: "7H", pile: "tableau_2", time: ... }, or null
@@ -120,6 +130,15 @@ let drag = null;        // the cards being dragged right now, or null
 let gameInProgress = false;           // true from New Game until the game is won
 let instructionsReturnTo = "menu";    // where Back on the Instructions screen goes
 let toastTimer = null;
+let dialogAction = null;              // what the dialog's yes-button will do
+
+// The game timer (display only, like the desktop's GamePage timer).
+// It counts milliseconds in two parts:
+//   timeBefore:   time from earlier running periods (before pauses)
+//   runningSince: when the current running period started, or null when paused
+let timerStarted = false;   // becomes true with the first action of a deal
+let timeBefore = 0;
+let runningSince = null;
 
 // =====================================================================
 // 1. Loading Python
@@ -143,6 +162,11 @@ async function startPython() {
     }
 
     bridge = pyodide.pyimport("bridge"); // a normal Python import
+
+    // Use the draw mode chosen on an earlier visit (Draw 1 if none was saved).
+    if (loadDrawMode() === 3) {
+      callBridge(() => bridge.set_draw_count(3));
+    }
     newGameButton.disabled = false;
     newGameButton.textContent = "New Game";
     loadStatus.hidden = true;
@@ -224,8 +248,20 @@ function render() {
 
   undoButton.disabled = !state.can_undo;
   redoButton.disabled = !state.can_redo;
+  movesValue.textContent = String(state.moves);
+  scoreValue.textContent = String(state.score);
+  const otherMode = state.draw_count === 1 ? 3 : 1;
+  drawButtonWide.textContent = `Draw ${state.draw_count}`;
+  drawButtonNarrow.textContent = `Switch to Draw ${otherMode}`;
+
+  // The timer starts with the first action of a deal (a move or a draw).
+  if (!timerStarted && state.moves > 0 && !state.is_won) {
+    timerStarted = true;
+    resumeTimer();
+  }
 
   if (state.is_won) {
+    pauseTimer(); // the clock stops on a win
     selected = null;
     gameInProgress = false;
     winSummary.textContent = `Moves: ${state.moves}`;
@@ -646,10 +682,14 @@ function showScreen(name) {
   for (const screen of document.querySelectorAll(".screen")) {
     screen.hidden = screen.id !== `${name}-screen`;
   }
+  if (name === "game") {
+    render();
+    resumeTimer(); // only runs again if this deal's timer had started
+  } else {
+    pauseTimer(); // menu, instructions, win: the clock waits
+  }
   if (name === "menu") {
     updateMenu();
-  } else if (name === "game") {
-    render();
   }
 }
 
@@ -658,8 +698,6 @@ function showScreen(name) {
 function updateMenu() {
   resumeButton.hidden = !gameInProgress;
   newGameButton.classList.toggle("primary", !gameInProgress);
-  menuButtons.hidden = false;
-  confirmNewGame.hidden = true;
 }
 
 function resumeGame() {
@@ -667,24 +705,146 @@ function resumeGame() {
   showScreen("game");
 }
 
-// Menu -> New Game. If a game with moves is in progress, ask first
-// (inside the panel, instead of the browser's plain confirm() box).
-function askForNewGame() {
+// ---- The shared confirmation dialog ----------------------------------
+
+// Run 'action' straight away, or ask first if it would throw away a game
+// in progress (one with at least one move that is not won yet).
+function confirmIfPlaying(message, yesLabel, action) {
+  closeDropdown();
   const state = getState();
-  if (gameInProgress && state !== null && state.moves > 0) {
-    menuButtons.hidden = true;
-    confirmNewGame.hidden = false;
+  if (gameInProgress && state !== null && state.moves > 0 && !state.is_won) {
+    dialogMessage.textContent = message;
+    dialogYesButton.textContent = yesLabel;
+    dialogAction = action;
+    dialog.hidden = false;
+    dialogYesButton.focus();
   } else {
-    startNewGame();
+    action();
   }
+}
+
+function closeDialog() {
+  dialog.hidden = true;
+  dialogAction = null;
+}
+
+function confirmDialog() {
+  const action = dialogAction;
+  closeDialog();
+  if (action !== null) {
+    action();
+  }
+}
+
+// ---- New Game, Restart Deal and the draw mode -----------------------
+
+// Everything that starts a deal from the beginning ends here.
+function beginDeal(message) {
+  selected = null;
+  gameInProgress = true;
+  resetTimer();
+  showScreen("game");
+  showMessage(message, false, HINT_DURATION_MS);
 }
 
 function startNewGame() {
   callBridge(() => bridge.new_game());
-  selected = null;
-  gameInProgress = true;
-  showScreen("game");
-  showMessage(HINT, false, HINT_DURATION_MS);
+  beginDeal(HINT);
+}
+
+// New Game from the menu or the top bar.
+function askForNewGame() {
+  confirmIfPlaying("Start a new game? Your current game will be lost.", "New Game", startNewGame);
+}
+
+// The bridge remembers the seed of the current deal, so this deals the
+// very same cards again.
+function restartDeal() {
+  callBridge(() => bridge.restart_deal());
+  beginDeal("Same cards again, from the beginning.");
+}
+
+function switchDrawMode(count) {
+  if (callBridge(() => bridge.set_draw_count(count)) === true) {
+    saveDrawMode(count);
+    beginDeal(`Draw ${count}: a new deal.`);
+  }
+}
+
+function askForDrawSwitch() {
+  const state = getState();
+  if (state === null) {
+    return;
+  }
+  const other = state.draw_count === 1 ? 3 : 1;
+  confirmIfPlaying(`Switch to Draw ${other}? This starts a new deal.`,
+                   `Draw ${other}`, () => switchDrawMode(other));
+}
+
+// localStorage can be blocked (for example in some private windows), so
+// every use is wrapped in try/catch: then the mode just isn't remembered.
+function loadDrawMode() {
+  try {
+    return Number(localStorage.getItem(DRAW_MODE_KEY)) === 3 ? 3 : 1;
+  } catch (error) {
+    return 1;
+  }
+}
+
+function saveDrawMode(count) {
+  try {
+    localStorage.setItem(DRAW_MODE_KEY, String(count));
+  } catch (error) {
+    // Not saved; the game still works.
+  }
+}
+
+// ---- The timer (display only) ----------------------------------------
+
+// Start or continue counting, but only if this deal's timer has started,
+// the game screen is showing and the browser tab is visible.
+function resumeTimer() {
+  const canRun = timerStarted && !gameScreen.hidden && document.visibilityState === "visible";
+  if (canRun && runningSince === null) {
+    runningSince = performance.now();
+  }
+  updateClock();
+}
+
+function pauseTimer() {
+  if (runningSince !== null) {
+    timeBefore += performance.now() - runningSince;
+    runningSince = null;
+  }
+  updateClock();
+}
+
+// A new deal: back to 00:00, waiting for the first action.
+function resetTimer() {
+  timerStarted = false;
+  timeBefore = 0;
+  runningSince = null;
+  updateClock();
+}
+
+function elapsedSeconds() {
+  let total = timeBefore;
+  if (runningSince !== null) {
+    total += performance.now() - runningSince;
+  }
+  return Math.floor(total / 1000);
+}
+
+// 75 seconds -> "01:15"; an hour or more -> "1:02:03".
+function formatTime(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
+  const secs = String(seconds % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${minutes}:${secs}` : `${minutes}:${secs}`;
+}
+
+function updateClock() {
+  timeValue.textContent = formatTime(elapsedSeconds());
 }
 
 function openInstructions(returnTo) {
@@ -765,13 +925,16 @@ table.addEventListener("lostpointercapture", cancelPress); // after pointerup, p
 // Menu screen
 resumeButton.addEventListener("click", resumeGame);
 newGameButton.addEventListener("click", askForNewGame);
-document.getElementById("confirm-yes-button").addEventListener("click", startNewGame);
-document.getElementById("confirm-no-button").addEventListener("click", updateMenu);
 document.getElementById("instructions-button").addEventListener("click", () => openInstructions("menu"));
 document.getElementById("back-button").addEventListener("click", () => showScreen(instructionsReturnTo));
 
 // Game screen top bar and drop-down
 menuButton.addEventListener("click", handleMenuButton);
+document.getElementById("bar-new-game-button").addEventListener("click", askForNewGame);
+document.getElementById("restart-button").addEventListener("click", () =>
+  confirmIfPlaying("Restart this deal from the beginning? Your moves will be lost.",
+                   "Restart", restartDeal));
+document.getElementById("draw-button").addEventListener("click", askForDrawSwitch);
 document.getElementById("dropdown-instructions-button").addEventListener("click", () => openInstructions("game"));
 document.getElementById("dropdown-menu-button").addEventListener("click", () => showScreen("menu"));
 undoButton.addEventListener("click", () => undoOrRedo(() => bridge.undo()));
@@ -780,8 +943,30 @@ window.addEventListener("pointerdown", closeDropdownOnOutsidePress, true); // tr
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeDropdown();
+    closeDialog();
   }
 });
+
+// Shared dialog: the yes-button runs the action; Cancel or a click on the
+// dark background just closes it.
+dialogYesButton.addEventListener("click", confirmDialog);
+document.getElementById("dialog-no-button").addEventListener("click", closeDialog);
+dialog.addEventListener("click", (event) => {
+  if (event.target === dialog) {
+    closeDialog();
+  }
+});
+
+// The timer pauses while the browser tab is hidden, and the clock on
+// screen is refreshed twice a second.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    resumeTimer();
+  } else {
+    pauseTimer();
+  }
+});
+setInterval(updateClock, 500);
 
 // Win screen
 document.getElementById("play-again-button").addEventListener("click", startNewGame);

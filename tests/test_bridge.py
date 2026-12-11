@@ -89,7 +89,8 @@ class StateShapeTests(BridgeTestCase):
         self.assertIsInstance(text, str)
         current = json.loads(text)
         expected_keys = {"stock_count", "waste", "foundations", "tableau",
-                         "draw_count", "moves", "can_undo", "can_redo", "is_won"}
+                         "draw_count", "moves", "can_undo", "can_redo", "is_won",
+                         "score"}
         self.assertEqual(set(current), expected_keys)
         self.assertEqual(len(current["tableau"]), 7)
         self.assertEqual(len(current["foundations"]), 4)
@@ -244,6 +245,70 @@ class ActionTests(BridgeTestCase):
         spades = SUITS.index("spades")
         self.assertTrue(move("KS", f"foundation_{spades}")["ok"])
         self.assertTrue(state()["is_won"])
+
+
+# ======================================================================
+# Phase 4A: score, seeds, Restart Deal and Draw 1 / Draw 3
+# ======================================================================
+
+class ScoreSeedAndModeTests(BridgeTestCase):
+
+    def tearDown(self):
+        bridge.set_draw_count(1)   # leave the shared game in Draw 1 for other tests
+
+    def test_score_is_in_the_state_and_follows_undo(self):
+        clear_table()
+        place("tableau_0", 5, "spades", face_up=False)
+        place("tableau_0", 1, "hearts")
+        self.assertEqual(state()["score"], 0)
+        self.assertTrue(move("AH", "foundation_0")["ok"])
+        self.assertEqual(state()["score"], 15)          # 10 + 5 for the turned-over card
+        bridge.undo()
+        self.assertEqual(state()["score"], 0)
+        bridge.redo()
+        self.assertEqual(state()["score"], 15)
+
+    def test_new_game_remembers_its_seed(self):
+        bridge.new_game(seed=1234)
+        self.assertEqual(bridge._seed, 1234)
+        bridge.new_game()                               # a random seed is chosen
+        self.assertIsInstance(bridge._seed, int)
+
+    def test_restart_deal_replays_the_same_deal_from_the_start(self):
+        bridge.new_game()                               # random seed, as in the browser
+        start = bridge.get_state()
+        bridge.draw()
+        bridge.draw()
+        self.assertEqual(state()["moves"], 2)
+
+        self.assertTrue(bridge.restart_deal())
+        self.assertEqual(bridge.get_state(), start)     # same cards, moves 0, score 0
+        self.assertFalse(state()["can_undo"])
+
+    def test_restart_deal_keeps_the_draw_mode(self):
+        bridge.set_draw_count(3)
+        start = bridge.get_state()
+        bridge.draw()
+        bridge.restart_deal()
+        self.assertEqual(state()["draw_count"], 3)
+        self.assertEqual(bridge.get_state(), start)
+
+    def test_set_draw_count_deals_a_new_game(self):
+        bridge.draw()
+        self.assertTrue(bridge.set_draw_count(3))
+        current = state()
+        self.assertEqual(current["draw_count"], 3)
+        self.assertEqual(current["moves"], 0)
+        self.assertEqual(current["stock_count"], 24)
+        bridge.draw()
+        self.assertEqual(len(state()["waste"]), 3)      # Draw 3 really draws three
+
+    def test_set_draw_count_refuses_other_values(self):
+        before = bridge.get_state()
+        for bad in [2, 0, "3", None, 3.0, True]:
+            with self.subTest(count=bad):
+                self.assertIs(bridge.set_draw_count(bad), False)   # must not raise
+                self.assertEqual(bridge.get_state(), before)
 
 
 # ======================================================================
