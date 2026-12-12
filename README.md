@@ -1,5 +1,9 @@
 # Klondike Solitaire
 
+[![Tests](https://github.com/Uswa-Nawaz/Klondike-Solitaire/actions/workflows/test-and-deploy.yml/badge.svg?branch=main)](https://github.com/Uswa-Nawaz/Klondike-Solitaire/actions/workflows/test-and-deploy.yml)
+
+**[▶ Play live in your browser](https://uswa-nawaz.github.io/Klondike-Solitaire/)**. Nothing to install; the first load downloads Python, so it takes a few seconds.
+
 A Klondike Solitaire game written in Python with a PyQt6 desktop interface,
 made as the mid-term project for CSC200 Data Structure & Algorithms. The
 game logic is built on hand-written data structures (a doubly linked list,

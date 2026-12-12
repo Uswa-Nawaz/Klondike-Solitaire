@@ -4,3 +4,6 @@
 # Files Python generates automatically when it runs code
 __pycache__/
 *.pyc
+
+# Local build of the website (made by the deploy workflow; never commit it)
+_site/
